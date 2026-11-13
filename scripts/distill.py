@@ -12,7 +12,7 @@ from isaaclab.app import add_launcher_args, launch_simulation
 
 parser = argparse.ArgumentParser()
 parser.add_argument("--teacher", required=True, help="path to teacher model_*.pt")
-parser.add_argument("--num_envs", type=int, default=1024)
+parser.add_argument("--num_envs", type=int, default=512)
 parser.add_argument("--iters", type=int, default=300)
 parser.add_argument("--steps_per_iter", type=int, default=24)
 parser.add_argument("--updates_per_iter", type=int, default=40)
@@ -21,6 +21,7 @@ parser.add_argument("--buffer", type=int, default=60000, help="samples kept on G
 parser.add_argument("--beta_iters", type=int, default=100, help="iters to anneal teacher-execution prob 1 -> 0")
 parser.add_argument("--lr", type=float, default=3e-4)
 parser.add_argument("--seed", type=int, default=0)
+parser.add_argument("--groups", default="", help="comma list of DR groups to train under; empty = no DR")
 parser.add_argument("--run", default="baseline")
 add_launcher_args(parser)
 args = parser.parse_args()
@@ -31,20 +32,21 @@ import torch
 import torch.nn.functional as F
 
 import envs  # noqa: F401
-from envs.franka_lift_vision import FrankaLiftVisionEnvCfg, _in_hand
+from envs.franka_lift_vision import goal_reached
+from envs.visual_dr import TRAIN, FrankaLiftDREnvCfg, postfx_rgb, ranges
 from isaaclab_rl.rsl_rl import RslRlVecEnvWrapper, create_rsl_rl_runner
 from isaaclab_rl.rsl_rl.utils import check_rsl_rl_version, handle_deprecated_rsl_rl_cfg
-from isaaclab_tasks.contrib.lift import mdp
 from isaaclab_tasks.contrib.lift.config.franka.agents.rsl_rl_ppo_cfg import LiftCubePPORunnerCfg
 from networks.vision_encoder import VisionStudent
 
 torch.manual_seed(args.seed)
-cfg = FrankaLiftVisionEnvCfg()
+cfg = FrankaLiftDREnvCfg()
+cfg.events.visual_dr.params["ranges"] = ranges([g for g in args.groups.split(",") if g], TRAIN)
 cfg.scene.num_envs = args.num_envs
 cfg.seed = args.seed
 
 with launch_simulation(cfg, args):
-    env = RslRlVecEnvWrapper(gym.make("VisualDR-Lift-Franka-v0", cfg=cfg))
+    env = RslRlVecEnvWrapper(gym.make("VisualDR-Lift-Franka-DR-v0", cfg=cfg))
     base = env.unwrapped
     dev = base.device
 
@@ -74,12 +76,6 @@ with launch_simulation(cfg, args):
         buf_ptr = (buf_ptr + rgb.shape[0]) % args.buffer
         buf_n = min(buf_n + rgb.shape[0], args.buffer)
 
-    def goal_reached():
-        # same test as the env's Metrics/success_rate: lifted, in hand, within 5 cm of the goal
-        obj = mdp.object_position_in_robot_root_frame(base)
-        goal = base.command_manager.get_command("object_pose")[:, :3]
-        return (obj[:, 2] > 0.04) & _in_hand(base, 0.05) & ((obj - goal).norm(dim=1) < 0.05)
-
     out_dir = os.path.join("runs", args.run, f"seed{args.seed}")
     os.makedirs(out_dir, exist_ok=True)
     log_f = open(os.path.join(out_dir, "log.csv"), "w", newline="")
@@ -96,10 +92,11 @@ with launch_simulation(cfg, args):
         with torch.no_grad():
             for _ in range(args.steps_per_iter):
                 a_t = teacher(obs)
-                push(obs["student_rgb"], obs["student_proprio"], a_t)
-                a_s = student(obs["student_rgb"], obs["student_proprio"])
+                rgb = postfx_rgb(obs["student_rgb"], base.postfx)
+                push(rgb, obs["student_proprio"], a_t)
+                a_s = student(rgb, obs["student_proprio"])
                 use_t = (torch.rand(base.num_envs, 1, device=dev) < beta).float()
-                reached |= goal_reached()
+                reached |= goal_reached(base)
                 obs, rew, done, _ = env.step(use_t * a_t + (1 - use_t) * a_s)
                 d = done.bool()
                 succ += int(reached[d].sum())

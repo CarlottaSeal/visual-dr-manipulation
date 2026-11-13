@@ -23,6 +23,7 @@ IMG_SIZE = 128
 CAM_POS = (1.3, 0.0, 0.6)
 CAM_TARGET = (0.5, 0.0, 0.25)
 CAM_FOCAL = 28.0
+CAM_APERTURE = 20.955
 _half_pitch = math.atan2(CAM_POS[2] - CAM_TARGET[2], CAM_POS[0] - CAM_TARGET[0]) / 2
 CAM_ROT = (-math.sin(_half_pitch), 0.0, math.cos(_half_pitch), 0.0)
 
@@ -56,6 +57,13 @@ def _in_hand(env, max_ee_dist):
     obj = env.scene["object"].data.root_pos_w.torch
     ee = env.scene["ee_frame"].data.target_pos_w.torch[:, 0]
     return (obj - ee).norm(dim=1) < max_ee_dist
+
+
+def goal_reached(env, threshold=0.05):
+    """Same test as the env's Metrics/success_rate: lifted, in hand, within 5 cm of the goal."""
+    obj = mdp.object_position_in_robot_root_frame(env)
+    goal = env.command_manager.get_command("object_pose")[:, :3]
+    return (obj[:, 2] > 0.04) & _in_hand(env, 0.05) & ((obj - goal).norm(dim=1) < threshold)
 
 
 def lifted_in_hand(env, minimal_height, max_ee_dist=0.05):
@@ -116,7 +124,7 @@ class FrankaLiftVisionEnvCfg(FrankaLiftTeacherEnvCfg):
             offset=CameraCfg.OffsetCfg(pos=CAM_POS, rot=CAM_ROT, convention="world"),
             data_types=["rgb"],
             spawn=sim_utils.PinholeCameraCfg(
-                focal_length=CAM_FOCAL, focus_distance=400.0, horizontal_aperture=20.955, clipping_range=(0.1, 10.0)
+                focal_length=CAM_FOCAL, focus_distance=400.0, horizontal_aperture=CAM_APERTURE, clipping_range=(0.1, 10.0)
             ),
             width=IMG_SIZE,
             height=IMG_SIZE,

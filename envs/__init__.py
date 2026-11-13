@@ -13,3 +13,10 @@ gym.register(
     disable_env_checker=True,
     kwargs={"env_cfg_entry_point": "envs.franka_lift_vision:FrankaLiftVisionEnvCfg"},
 )
+
+gym.register(
+    id="VisualDR-Lift-Franka-DR-v0",
+    entry_point="isaaclab.envs:ManagerBasedRLEnv",
+    disable_env_checker=True,
+    kwargs={"env_cfg_entry_point": "envs.visual_dr:FrankaLiftDREnvCfg"},
+)
