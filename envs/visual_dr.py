@@ -14,12 +14,15 @@ from isaaclab.assets import AssetBaseCfg, VisualMaterialCfg
 from isaaclab.managers import EventTermCfg, ManagerTermBase
 from isaaclab.utils import configclass
 
-from .franka_lift_vision import CAM_APERTURE, CAM_POS, CAM_TARGET, IMG_SIZE, FrankaLiftVisionEnvCfg
+from .franka_lift_vision import CAM_APERTURE, CAM_FOCAL, CAM_POS, CAM_TARGET, IMG_SIZE, FrankaLiftVisionEnvCfg
 
 GROUPS = ("lighting", "material", "camera", "postfx", "scene")
 CUBE_SKIN = 0.0615  # local size; the cube prim is scaled by 0.8 -> ~4.9 cm, just over the DexCube visual
 LAMP_NOMINAL = 3e5
+LAMP_POS = (0.8, 0.5, 1.2)
 PARKED = (0.3, 0.0, -0.5)  # under the table
+NOMINAL_MAT = {"cover": ((0.45, 0.42, 0.38), 0.7), "skin": ((0.8, 0.1, 0.1), 0.4), "backdrop": ((0.7, 0.7, 0.7), 0.9)}
+POSTFX_NOMINAL = {"brightness": 1.0, "contrast": 1.0, "saturation": 1.0, "gamma": 1.0, "noise": 0.0, "blur": 0.0}
 
 
 def _mat(color, roughness=0.5):
@@ -42,16 +45,16 @@ def add_dr_assets(scene):
     scene.cover = AssetBaseCfg(
         prim_path=f"{ns}/Cover",
         init_state=AssetBaseCfg.InitialStateCfg(pos=(0.35, 0.0, 0.0)),
-        spawn=sim_utils.CuboidCfg(size=(1.4, 0.9, 0.002), visual_material=_mat((0.45, 0.42, 0.38), 0.7)),
+        spawn=sim_utils.CuboidCfg(size=(1.4, 0.9, 0.002), visual_material=_mat(*NOMINAL_MAT["cover"])),
     )
     scene.skin = AssetBaseCfg(
         prim_path=f"{ns}/Object/Skin",
-        spawn=sim_utils.CuboidCfg(size=(CUBE_SKIN,) * 3, visual_material=_mat((0.8, 0.1, 0.1), 0.4)),
+        spawn=sim_utils.CuboidCfg(size=(CUBE_SKIN,) * 3, visual_material=_mat(*NOMINAL_MAT["skin"])),
     )
     scene.backdrop = AssetBaseCfg(
         prim_path=f"{ns}/Backdrop",
         init_state=AssetBaseCfg.InitialStateCfg(pos=(-0.6, 0.0, 0.3)),
-        spawn=sim_utils.CuboidCfg(size=(0.02, 3.0, 2.6), visual_material=_mat((0.7, 0.7, 0.7), 0.9)),
+        spawn=sim_utils.CuboidCfg(size=(0.02, 3.0, 2.6), visual_material=_mat(*NOMINAL_MAT["backdrop"])),
     )
     for i, (shape, _) in enumerate(DISTRACTORS):
         setattr(scene, f"distractor{i}", AssetBaseCfg(
@@ -59,7 +62,7 @@ def add_dr_assets(scene):
         ))
     scene.lamp = AssetBaseCfg(
         prim_path=f"{ns}/Lamp",
-        init_state=AssetBaseCfg.InitialStateCfg(pos=(0.8, 0.5, 1.2)),
+        init_state=AssetBaseCfg.InitialStateCfg(pos=LAMP_POS),
         spawn=sim_utils.SphereLightCfg(radius=0.05, intensity=LAMP_NOMINAL, enable_color_temperature=True),
     )
     for name in ("cover", "skin", "backdrop", *[f"distractor{i}" for i in range(len(DISTRACTORS))]):
@@ -185,8 +188,7 @@ class VisualDR(ManagerTermBase):
         self.mats = {k: sc[f"{k}_mat"] for k in ("cover", "skin", "backdrop")}
         self.dmats = [sc[f"distractor{k}_mat"] for k in range(len(DISTRACTORS))]
         self.cam = sc["camera"]
-        env.postfx = {k: torch.full((n,), 0.0 if k in ("noise", "blur") else 1.0, device=dev)
-                      for k in ("brightness", "contrast", "saturation", "gamma", "noise", "blur")}
+        env.postfx = {k: torch.full((n,), v, device=dev) for k, v in POSTFX_NOMINAL.items()}
 
     def _u(self, rng, n, dim=None):
         if isinstance(rng, list):
@@ -209,53 +211,50 @@ class VisualDR(ManagerTermBase):
         n = len(env_ids)
         ids = env_ids.tolist()
 
+        # every factor is written on every reset, nominal when not randomized, so switching
+        # self.r between domains never leaves values from the previous one behind
+        dev = self.device
+        nom = lambda v: torch.tensor(v, device=dev).expand(n, -1)
         for key, hsv in (("cover", r.cover_hsv), ("skin", r.cube_hsv), ("backdrop", r.backdrop_hsv)):
-            ch = {}
-            if hsv is not None:
-                ch["color"] = self._rgb(hsv, n)[None]
-            if r.roughness is not None and key != "backdrop":
-                ch["roughness"] = self._u(r.roughness, n)[None]
-            if ch:
-                self.mats[key].write_channels([self.mats[key]], ch, env_ids)
+            color, rough = NOMINAL_MAT[key]
+            ch = {"color": (self._rgb(hsv, n) if hsv is not None else nom(color))[None]}
+            if key != "backdrop":
+                ch["roughness"] = (self._u(r.roughness, n) if r.roughness is not None
+                                   else torch.full((n,), rough, device=dev))[None]
+            self.mats[key].write_channels([self.mats[key]], ch, env_ids)
 
-        if r.distractors is not None:
-            self._place_distractors(env, env_ids, ids, n)
+        self._place_distractors(env, env_ids, ids, n)
 
-        if r.lamp_intensity or r.lamp_temp or r.lamp_xy or r.lamp_z:
-            inten = (self._u(r.lamp_intensity, n) * LAMP_NOMINAL).tolist() if r.lamp_intensity else None
-            temp = self._u(r.lamp_temp, n).tolist() if r.lamp_temp else None
-            move = r.lamp_xy is not None or r.lamp_z is not None
-            if move:
-                rad = self._u(r.lamp_xy or (0.0, 0.0), n)
-                ang = torch.rand(n, device=self.device) * 2 * torch.pi
-                pos = torch.stack([0.5 + rad * ang.cos(), rad * ang.sin(), self._u(r.lamp_z or (1.2, 1.2), n)], 1).tolist()
-            with self.Sdf.ChangeBlock():
-                for j, i in enumerate(ids):
-                    if inten:
-                        self.lamps[i].GetIntensityAttr().Set(inten[j])
-                    if temp:
-                        self.lamps[i].GetColorTemperatureAttr().Set(temp[j])
-                    if move:
-                        self.lamp_xf[i].Set(tuple(pos[j]))
+        inten = (self._u(r.lamp_intensity, n) * LAMP_NOMINAL).tolist() if r.lamp_intensity else [LAMP_NOMINAL] * n
+        temp = self._u(r.lamp_temp, n).tolist() if r.lamp_temp else [6500.0] * n
+        if r.lamp_xy is not None or r.lamp_z is not None:
+            rad = self._u(r.lamp_xy or (0.0, 0.0), n)
+            ang = torch.rand(n, device=dev) * 2 * torch.pi
+            pos = torch.stack([0.5 + rad * ang.cos(), rad * ang.sin(), self._u(r.lamp_z or (1.2, 1.2), n)], 1).tolist()
+        else:
+            pos = [LAMP_POS] * n
+        with self.Sdf.ChangeBlock():
+            for j, i in enumerate(ids):
+                self.lamps[i].GetIntensityAttr().Set(inten[j])
+                self.lamps[i].GetColorTemperatureAttr().Set(temp[j])
+                self.lamp_xf[i].Set(tuple(pos[j]))
 
-        if r.cam_eye is not None:
-            o = self.origins[env_ids]
-            eye = torch.tensor(CAM_POS, device=self.device) + self._signed(r.cam_eye, n)
-            tgt = torch.tensor(CAM_TARGET, device=self.device) + self._signed(r.cam_target or (0.0, 0.0), n)
-            self.cam.set_world_poses_from_view(eye + o, tgt + o, env_ids=env_ids)
-        if r.cam_focal is not None:
-            K = self.cam.data.intrinsic_matrices.torch[env_ids].clone()
-            K[:, 0, 0] = K[:, 1, 1] = self._u(r.cam_focal, n) * IMG_SIZE / CAM_APERTURE
-            self.cam.set_intrinsic_matrices(K, env_ids=env_ids)
+        o = self.origins[env_ids]
+        eye = torch.tensor(CAM_POS, device=dev) + (self._signed(r.cam_eye, n) if r.cam_eye is not None else 0)
+        tgt = torch.tensor(CAM_TARGET, device=dev) + (self._signed(r.cam_target, n) if r.cam_target is not None else 0)
+        self.cam.set_world_poses_from_view(eye + o, tgt + o, env_ids=env_ids)
+        K = self.cam.data.intrinsic_matrices.torch[env_ids].clone()
+        f = self._u(r.cam_focal, n) if r.cam_focal is not None else CAM_FOCAL
+        K[:, 0, 0] = K[:, 1, 1] = f * IMG_SIZE / CAM_APERTURE
+        self.cam.set_intrinsic_matrices(K, env_ids=env_ids)
 
-        for k in env.postfx:
-            if getattr(r, k) is not None:
-                env.postfx[k][env_ids] = self._u(getattr(r, k), n)
+        for k, v in env.postfx.items():
+            v[env_ids] = self._u(getattr(r, k), n) if getattr(r, k) is not None else POSTFX_NOMINAL[k]
 
     def _place_distractors(self, env, env_ids, ids, n):
         r = self.r
         cube = (env.scene["object"].data.root_pos_w.torch[env_ids] - self.origins[env_ids])[:, :2]
-        lo, hi = r.distractors
+        lo, hi = r.distractors or (0, 0)
         count = torch.randint(lo, hi + 1, (n,)).tolist()
         # 12 candidate spots per env, keep the ones clear of the cube and of each other
         xy = torch.stack([self._u((0.3, 0.75), n * 12), self._u((-0.35, 0.35), n * 12)], 1).view(n, 12, 2)
