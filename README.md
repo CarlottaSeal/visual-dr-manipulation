@@ -55,24 +55,26 @@ Held-out test ranges lie outside the training range for every factor: colors use
 
 ## Results
 
-Success rate, 200 episodes per cell, same initial states and visuals for every model. `shift_X` changes only group X to held-out values; `target_a` samples all groups from the training ranges, `target_b` from the held-out ranges. One seed so far; the 95% interval is about ±7 points around 50% and ±4 around 90%.
+Success rate (%), mean ± std over 3 seeds, 200 episodes per cell, same initial states and visuals for every model. `shift_X` changes only group X to held-out values; `target_a` samples all groups from the training ranges, `target_b` from the held-out ranges. Per-cell 95% interval of a single seed is about ±7 points around 50% and ±4 around 90%.
 
 | Trained with | source | shift_lighting | shift_material | shift_camera | shift_postfx | shift_scene | target_a | target_b |
 |---|---|---|---|---|---|---|---|---|
-| no DR | 97.0 | 49.5 | 0.0 | 9.0 | 1.0 | 34.5 | 1.0 | 0.0 |
-| lighting | 93.0 | **92.0** | 0.0 | 5.5 | 15.5 | 59.0 | 3.0 | 0.0 |
-| material | 88.5 | 82.0 | **81.5** | 6.0 | 22.0 | 1.5 | 14.5 | 0.5 |
-| camera | 97.0 | 22.0 | 0.0 | **58.0** | 1.0 | 30.0 | 1.0 | 0.0 |
-| postfx | 88.5 | 40.0 | 0.0 | 4.0 | **42.5** | 43.5 | 3.5 | 0.0 |
-| scene | 92.5 | 63.0 | 0.0 | 4.0 | 0.5 | **85.0** | 1.5 | 0.0 |
-| all | 90.5 | 89.5 | 52.0 | 29.0 | 69.5 | 83.5 | 78.0 | 10.0 |
+| no DR | 95.7 ± 1.3 | 46.8 ± 2.5 | 0.0 ± 0.0 | 9.7 ± 0.8 | 1.5 ± 1.3 | 37.5 ± 2.8 | 0.3 ± 0.6 | 0.0 ± 0.0 |
+| lighting | 91.5 ± 4.4 | **81.3 ± 17.2** | 0.0 ± 0.0 | 5.5 ± 1.5 | 8.0 ± 6.9 | 56.5 ± 12.4 | 2.2 ± 0.8 | 0.0 ± 0.0 |
+| material | 86.3 ± 2.6 | 84.5 ± 6.6 | **75.7 ± 5.1** | 8.7 ± 2.4 | 16.0 ± 7.9 | 1.0 ± 0.5 | 14.8 ± 2.5 | 0.5 ± 0.0 |
+| camera | 95.2 ± 2.4 | 18.3 ± 3.3 | 0.0 ± 0.0 | **44.7 ± 11.9** | 0.3 ± 0.6 | 31.0 ± 4.6 | 0.7 ± 0.6 | 0.0 ± 0.0 |
+| postfx | 89.8 ± 4.2 | 57.2 ± 21.3 | 0.0 ± 0.0 | 5.2 ± 1.0 | **50.0 ± 7.8** | 47.5 ± 10.1 | 2.8 ± 0.6 | 0.0 ± 0.0 |
+| scene | 92.0 ± 0.5 | 75.8 ± 11.2 | 0.0 ± 0.0 | 6.2 ± 2.9 | 0.7 ± 0.8 | **89.3 ± 4.0** | 2.0 ± 0.5 | 0.0 ± 0.0 |
+| all | 93.0 ± 2.2 | 92.0 ± 2.3 | 73.7 ± 19.6 | 32.3 ± 2.9 | 75.0 ± 7.1 | 89.3 ± 5.2 | 83.3 ± 4.6 | 10.7 ± 1.2 |
 
-Early observations (single seed):
+Per-seed numbers are in `results/seed{0,1,2}.csv`.
 
-- Without DR the student does not survive any held-out shift except partly lighting and scene. A cube color outside its training hue band is fatal for every model not trained on material DR.
-- Each single group mostly fixes its own shift and little else. Material DR also helps under lighting and postfx shifts, which change apparent color too.
-- Randomizing everything costs ~6 points on the source domain and is the only model that transfers to `target_a`, but it is weaker than the matching single-group model on the material and camera shifts (52 vs 81.5, 29 vs 58), stronger on postfx (69.5 vs 42.5), and drops to 10% when every shift is held out at once.
-- Camera and postfx are the hardest to cover from training ranges alone.
+Observations:
+
+- Without DR the student does not survive any held-out shift except partly lighting and scene. A cube color outside its training hue band is fatal for every model not trained on material or all-group DR.
+- Each single group mostly fixes its own shift and little else. Material DR also helps under lighting and postfx shifts, which change apparent color too. Lighting and postfx DR vary a lot across seeds on the lighting shift (±17, ±21).
+- Randomizing everything costs ~3 points on the source domain and is the only model that transfers to `target_a`. It matches or beats the matching single-group model on lighting, material, postfx and scene shifts (postfx 75 vs 50), but not on camera (32 vs 45), and its material result is the least stable across seeds (±20). With every shift held out at once it drops to 11%.
+- Camera is the hardest group to cover from training ranges alone, for both the single-group and the all-group model.
 
 Teacher (state, 4096 envs, 1500 iterations): 100% on the training scene.
 
