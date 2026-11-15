@@ -2,7 +2,11 @@
 
 Ablation study of visual domain randomization (lighting, material, camera, post-processing, scene) for an RGB-based Franka Panda lift policy in Isaac Lab, measured as sim-to-sim transfer.
 
-Work in progress. Done so far: state-based PPO teacher, RGB students distilled with DAgger under each DR group, evaluation on held-out visual domains (one seed).
+State-based PPO teacher, RGB students distilled with DAgger under each DR group, evaluated on held-out visual domains over 3 seeds. Full write-up: [report/report.pdf](report/report.pdf).
+
+![](media/rollout_target_a.gif)
+
+*Student camera, six episodes with all groups randomized within training ranges (`target_a`). Top: student trained without DR. Bottom: trained with all groups. Green border: success.*
 
 ## Setup
 
@@ -24,6 +28,7 @@ UV_PROJECT_ENVIRONMENT=<this repo>/.venv312 uv sync --frozen --extra isaacsim --
 python scripts/train_teacher.py --iters 1500
 python scripts/distill.py --teacher runs/teacher/<run>/model_1499.pt --groups lighting,material --run dr_lm
 python scripts/eval.py --students lm=runs/dr_lm/seed0/student_300.pt
+python scripts/rollout_gif.py --students none=runs/dr_none/seed0/student_300.pt all=runs/dr_all/seed0/student_300.pt --domain target_a
 ```
 
 `scripts/run_ablation.ps1` trains the seven configurations above.
@@ -67,7 +72,13 @@ Success rate (%), mean ± std over 3 seeds, 200 episodes per cell, same initial 
 | scene | 92.0 ± 0.5 | 75.8 ± 11.2 | 0.0 ± 0.0 | 6.2 ± 2.9 | 0.7 ± 0.8 | **89.3 ± 4.0** | 2.0 ± 0.5 | 0.0 ± 0.0 |
 | all | 93.0 ± 2.2 | 92.0 ± 2.3 | 73.7 ± 19.6 | 32.3 ± 2.9 | 75.0 ± 7.1 | 89.3 ± 5.2 | 83.3 ± 4.6 | 10.7 ± 1.2 |
 
-Per-seed numbers are in `results/seed{0,1,2}.csv`.
+Per-seed numbers are in `results/seed{0,1,2}.csv`; `scripts/plot_results.py` draws the figures below.
+
+![](media/results_shift_bars.png)
+
+![](media/rollout_shift_material.gif)
+
+*Held-out cube and table hue (`shift_material`). Rows: no DR, material DR only, all groups.*
 
 Observations:
 

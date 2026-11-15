@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Visual Domain Randomization for Vision-Based Manipulation</title>
+<style>
+  @page { size: A4; margin: 18mm 17mm 18mm 17mm; }
+  body { font-family: "Segoe UI", Arial, sans-serif; font-size: 10pt; line-height: 1.45; color: #111; background: #fff; }
+  h1 { font-size: 17pt; margin: 0 0 4pt; }
+  h2 { font-size: 12.5pt; margin: 16pt 0 5pt; border-bottom: 1px solid #ccc; padding-bottom: 2pt; }
+  h3 { font-size: 10.5pt; margin: 10pt 0 3pt; }
+  p { margin: 4pt 0 6pt; text-align: justify; }
+  .sub { color: #555; margin-bottom: 10pt; }
+  .abstract { background: #f4f6f8; padding: 8pt 11pt; border-left: 3px solid #2a78d6; }
+  table { border-collapse: collapse; margin: 6pt 0 8pt; font-size: 8.8pt; width: 100%; }
+  th, td { border-bottom: 1px solid #ddd; padding: 3pt 5pt; text-align: left; vertical-align: top; }
+  th { border-bottom: 1.5px solid #888; }
+  td.n, th.n { text-align: right; font-variant-numeric: tabular-nums; }
+  figure { margin: 8pt 0 10pt; break-inside: avoid; }
+  figure img { width: 100%; }
+  figcaption { font-size: 8.8pt; color: #444; margin-top: 3pt; }
+  .row { display: flex; gap: 6pt; }
+  .row > div { flex: 1; text-align: center; font-size: 8.5pt; color: #444; }
+  .row img { width: 100%; }
+  code { font-family: Consolas, monospace; font-size: 8.8pt; }
+  ul { margin: 3pt 0 6pt; padding-left: 16pt; }
+  li { margin: 2pt 0; }
+  .pb { break-before: page; }
+</style>
+</head>
+<body>
+
+<h1>Visual Domain Randomization for Vision-Based Manipulation</h1>
+<div class="sub">An ablation of five randomization groups for an RGB Franka lift policy in Isaac Lab 3.0 &middot; November 2026 &middot; <code>github.com/CarlottaSeal/visual-dr-manipulation</code></div>
+
+<div class="abstract">
+<p><b>Summary.</b> A state-based PPO teacher is distilled with DAgger into an RGB + proprioception student for a Franka Panda cube lift. The student is trained under seven visual randomization settings (none, each of five groups alone, all five) and evaluated on held-out visual domains whose values lie outside the training ranges, either one group at a time or all at once. Without randomization the student reaches 95.7% on the training appearance but fails almost completely when any held-out factor other than lighting or scene changes. Each single group mostly protects against its own shift. Randomizing all groups costs about 3 points on the source domain, matches or beats the single-group model on four of five shifts, and is the only setting that survives the combined in-range shift (83%). The camera group is the weak spot (32% vs 45% for camera-only), and when every factor is held out at once even the all-group student drops to 11%. Results are means over 3 seeds, 200 episodes per cell.</p>
+</div>
+
+<h2>1. Task and setup</h2>
+<p>The task is Isaac Lab's contrib <code>Lift-Cube-Franka</code>: a Panda arm picks a 5 cm cube off a table and carries it to a sampled goal position. An episode lasts 250 control steps (5 s). An episode counts as a success if, at any step, the cube is lifted above 4 cm, within 5 cm of the gripper, and within 5 cm of the goal.</p>
+<p>Software: Isaac Lab v3.0.0, Isaac Sim 6.2 (RTX renderer), PyTorch 2.11, RSL-RL 5.5.1. Hardware: one RTX 5070 Ti 16 GB, 32 GB RAM, Windows 11.</p>
+<h3>Changes to the stock task</h3>
+<p>The contrib task was not retuned for the Franka asset introduced in Isaac Lab 3.0. Trained as-is, PPO learned to knock the cube above the 4 cm lift threshold and let it fall off the table; about 90% of episodes ended in <code>object_dropping</code>. Two changes fix this: the lift and goal-tracking rewards (and the success test) only count while the cube is within 5 cm of the grasp point, and the arm and hand PD gains are restored to the 2.3 values the action scale was tuned against. With these changes the teacher solves the task (100% on the training scene).</p>
+
+<h2>2. Method</h2>
+<h3>Teacher</h3>
+<p>PPO on privileged state (joint positions and velocities, cube pose, goal, last action), 4096 parallel envs, 1500 iterations, the contrib task's default RSL-RL configuration.</p>
+<h3>Student</h3>
+<p>Input: one 128&times;128 RGB image from a fixed front camera, plus proprioception (joint state, goal command, last action). The cube pose is not given; the student has to find it in the image. Encoder: ImageNet-pretrained ResNet-18 truncated after <code>layer3</code> (stride 16, 8&times;8&times;256), spatial softmax to 512 keypoint coordinates, linear to 256. The head is an MLP (256, 128) with ELU, outputting arm joint position targets and a binary gripper command.</p>
+<h3>Distillation</h3>
+<p>DAgger with teacher actions as labels and MSE loss. Each iteration collects 24 steps from 512 envs, then takes 40 AdamW steps (lr 3&times;10<sup>&minus;4</sup>, batch 512, bf16 autocast) on a 60k-sample GPU replay buffer. The probability of executing the teacher's action instead of the student's is annealed from 1 to 0 over the first 100 iterations; the remaining 200 iterations are fully on-policy for the student. 300 iterations take 25&ndash;30 minutes. Visual randomization is applied in the distillation environment only; the teacher always acts on clean state.</p>
+
+<h2>3. Visual randomization</h2>
+<p>The stock table and cube are instanceable USD assets, so their materials cannot be edited per environment. Instead, visual-only prims are layered over them (a thin table cover, a skin around the cube, a backdrop wall, up to three distractor objects, and one sphere lamp per env), and their materials are rewritten in one batched GPU call on every reset. Camera pose and intrinsics are set per env through the camera sensor. Isaac Lab's camera post-processing (<code>isp_cfg</code>) is not supported by the RTX renderer, so image effects are applied as a tensor op on the rendered frame before it reaches the student, identically during training and evaluation.</p>
+
+<table>
+<tr><th>Group</th><th>Factor</th><th>Training range</th><th>Held-out range</th></tr>
+<tr><td rowspan="3">lighting</td><td>lamp intensity (&times; nominal)</td><td>0.25&ndash;1.75</td><td>0.1&ndash;0.2 or 1.9&ndash;2.5</td></tr>
+<tr><td>color temperature (K)</td><td>3500&ndash;8000</td><td>2200&ndash;3200 or 9000&ndash;10000</td></tr>
+<tr><td>position offset xy / height (m)</td><td>0&ndash;0.6 / 0.8&ndash;1.6</td><td>0.65&ndash;0.9 / 0.6&ndash;0.75</td></tr>
+<tr><td rowspan="2">material</td><td>cube and table hue</td><td>0&ndash;0.45, 0.65&ndash;1</td><td>0.47&ndash;0.63 (cyan&ndash;blue)</td></tr>
+<tr><td>roughness</td><td>0.2&ndash;0.9</td><td>0&ndash;0.15</td></tr>
+<tr><td rowspan="2">camera</td><td>eye / look-at offset (m)</td><td>&le;0.08 / &le;0.04</td><td>0.09&ndash;0.13 / 0.045&ndash;0.07</td></tr>
+<tr><td>focal length (mm, nominal 28)</td><td>25&ndash;31</td><td>22&ndash;24 or 32&ndash;34</td></tr>
+<tr><td rowspan="3">postfx</td><td>brightness, contrast</td><td>0.7&ndash;1.3</td><td>0.5&ndash;0.65 or 1.35&ndash;1.5</td></tr>
+<tr><td>saturation / gamma</td><td>0.6&ndash;1.4 / 0.8&ndash;1.25</td><td>0.3&ndash;0.5 or 1.5&ndash;1.8 / 0.65&ndash;0.75 or 1.3&ndash;1.45</td></tr>
+<tr><td>noise &sigma; / blur &sigma; (px)</td><td>0&ndash;0.03 / 0&ndash;1</td><td>0.035&ndash;0.05 / 1.1&ndash;1.5</td></tr>
+<tr><td rowspan="2">scene</td><td>backdrop and distractor hue</td><td>training hues</td><td>held-out hue band</td></tr>
+<tr><td>distractors</td><td>0&ndash;3; sphere, cylinder</td><td>3; adds cone and capsule</td></tr>
+</table>
+
+<div class="row">
+<div><img src="../media/nominal.png">source (no randomization)</div>
+<div><img src="../media/dr_train.png">training ranges, all groups</div>
+<div><img src="../media/dr_test.png">held-out ranges, all groups</div>
+</div>
+
+<h3>Rendering details that mattered</h3>
+<ul>
+<li>The RTX renderer adds a uniform ambient term by default (<code>/rtx/sceneDb/ambientLightIntensity = 1</code>). With it on, lamp randomization barely changed the image; it is set to 0.</li>
+<li>The dome light lives outside the per-env namespace and is shared by all envs, so lighting randomization uses a per-env sphere lamp and the dome is kept dim.</li>
+<li>Every reset writes every factor, using the nominal value for groups that are not randomized. An earlier version left non-randomized factors untouched, so evaluating several domains in one process leaked one domain's appearance into the next; this was caught in evaluation and fixed before the numbers reported here.</li>
+</ul>
+
+<h2>4. Evaluation protocol</h2>
+<p>Each student plays 200 episodes per domain, one per env. Before every (model, domain) pair the RNG is reseeded, so every model sees the same 200 initial states and the same sampled appearance. Eight domains:</p>
+<ul>
+<li><b>source</b>: nominal appearance, nothing randomized.</li>
+<li><b>shift_X</b>: only group X takes held-out values; everything else nominal.</li>
+<li><b>target_a</b>: all five groups sampled from the <i>training</i> ranges (tests coverage of combinations, not extrapolation).</li>
+<li><b>target_b</b>: all five groups sampled from the <i>held-out</i> ranges.</li>
+</ul>
+<p>Seven configurations &times; 3 seeds = 21 students. Seeds change network initialization, DAgger sampling and the randomization stream; the teacher is shared. The 95% Wilson interval of a single 200-episode cell is about &plusmn;7 points near 50% and &plusmn;4 near 90%. GPU physics is not bit-deterministic, so rerunning the same evaluation can move a cell by a few episodes.</p>
+
+<h2>5. Results</h2>
+<figure>
+<img src="../media/results_heatmap.png">
+<figcaption>Figure 1. Success rate (%), mean and standard deviation over 3 seeds, 200 episodes per cell.</figcaption>
+</figure>
+
+<table>
+<tr><th>trained with</th><th class="n">source</th><th class="n">lighting</th><th class="n">material</th><th class="n">camera</th><th class="n">postfx</th><th class="n">scene</th><th class="n">target_a</th><th class="n">target_b</th></tr>
+<tr><td>no DR</td><td class="n">95.7</td><td class="n">46.8</td><td class="n">0.0</td><td class="n">9.7</td><td class="n">1.5</td><td class="n">37.5</td><td class="n">0.3</td><td class="n">0.0</td></tr>
+<tr><td>lighting</td><td class="n">91.5</td><td class="n"><b>81.3</b></td><td class="n">0.0</td><td class="n">5.5</td><td class="n">8.0</td><td class="n">56.5</td><td class="n">2.2</td><td class="n">0.0</td></tr>
+<tr><td>material</td><td class="n">86.3</td><td class="n">84.5</td><td class="n"><b>75.7</b></td><td class="n">8.7</td><td class="n">16.0</td><td class="n">1.0</td><td class="n">14.8</td><td class="n">0.5</td></tr>
+<tr><td>camera</td><td class="n">95.2</td><td class="n">18.3</td><td class="n">0.0</td><td class="n"><b>44.7</b></td><td class="n">0.3</td><td class="n">31.0</td><td class="n">0.7</td><td class="n">0.0</td></tr>
+<tr><td>postfx</td><td class="n">89.8</td><td class="n">57.2</td><td class="n">0.0</td><td class="n">5.2</td><td class="n"><b>50.0</b></td><td class="n">47.5</td><td class="n">2.8</td><td class="n">0.0</td></tr>
+<tr><td>scene</td><td class="n">92.0</td><td class="n">75.8</td><td class="n">0.0</td><td class="n">6.2</td><td class="n">0.7</td><td class="n"><b>89.3</b></td><td class="n">2.0</td><td class="n">0.0</td></tr>
+<tr><td>all</td><td class="n">93.0</td><td class="n">92.0</td><td class="n">73.7</td><td class="n">32.3</td><td class="n">75.0</td><td class="n">89.3</td><td class="n">83.3</td><td class="n">10.7</td></tr>
+</table>
+
+<figure>
+<img src="../media/results_shift_bars.png">
+<figcaption>Figure 2. Success under each single-group shift for the unrandomized student, the student randomized on that group only, and the student randomized on all groups. Error bars: standard deviation over 3 seeds.</figcaption>
+</figure>
+
+<h3>Observations</h3>
+<ul>
+<li><b>No randomization is brittle in a specific way.</b> The unrandomized student is fine on the source domain and partly survives held-out lighting (47%) and scene (38%) shifts, which leave the cube itself recognizable. A cube hue outside the training band drops every student not trained on color to 0%: the policy is keyed on the cube's color.</li>
+<li><b>Single groups are mostly local.</b> Each group protects mainly against its own shift. The exception is material, which also covers most of the lighting shift (85%) and some of postfx, since both change the apparent color of the cube. Scene randomization also helps under lighting (76%), possibly because varied backdrops already force the encoder away from absolute background color.</li>
+<li><b>Lighting and postfx DR are unstable across seeds on the lighting shift</b> (&plusmn;17 and &plusmn;21). Some seeds generalize to the extreme lamp settings and some do not, which a single-seed study would have hidden.</li>
+<li><b>All groups together.</b> The source-domain cost is small (93.0 vs 95.7). The all-group student matches or beats the matching single-group student on lighting, material, postfx and scene, and is clearly better on postfx (75 vs 50), where the extra color and lighting variation seems to help. It is the only student that handles combined in-range variation (target_a 83% vs at most 15% for any single group). Its material result is the least stable cell in the table (&plusmn;20).</li>
+<li><b>Camera is the hardest group.</b> Camera-only randomization reaches 45% on held-out viewpoints, and the all-group student is worse at 32%. Small viewpoint changes move the cube's image position, which the spatial-softmax keypoints map almost directly to action, and the held-out offsets extrapolate past anything seen in training.</li>
+<li><b>Everything held out at once</b> (target_b) is far out of distribution: 11% for the all-group student and about 0% for everything else.</li>
+</ul>
+
+<figure>
+<img src="rollout_strip.png">
+<figcaption>Figure 3. Six target_a episodes, unrandomized (top row of each frame) vs all-group student (bottom row), at mid-episode and at the end. Green border: episode succeeded. Animated versions are in <code>media/</code>.</figcaption>
+</figure>
+
+<h2>6. Limitations</h2>
+<ul>
+<li>Sim-to-sim only. The held-out domains are rendered by the same engine as the training domains; real-camera effects such as motion blur, exposure lag and lens distortion are not modeled.</li>
+<li>Three seeds give a rough variance estimate, not a tight one; several conclusions above rest on differences of 10&ndash;15 points with standard deviations of similar size.</li>
+<li>One task, one camera, one network. The camera result in particular may depend on the spatial-softmax encoder.</li>
+<li>Under the largest held-out camera offsets the top of the arm can leave the frame (the cube on the table stays in view), so part of the camera drop may come from losing arm context.</li>
+<li>The teacher was trained on a modified reward (Section 1), so absolute numbers are not comparable with the stock task.</li>
+</ul>
+
+<h2>7. Reproducing</h2>
+<p><code>scripts/train_teacher.py</code> trains the teacher, <code>scripts/run_ablation.ps1 -Seeds 0,1,2</code> distills all 21 students, <code>scripts/eval.py</code> evaluates them, <code>scripts/plot_results.py</code> draws Figures 1&ndash;2 from <code>results/seed*.csv</code>, and <code>scripts/rollout_gif.py</code> records the rollouts.</p>
+
+</body>
+</html>
