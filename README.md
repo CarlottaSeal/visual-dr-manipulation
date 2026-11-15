@@ -28,6 +28,7 @@ UV_PROJECT_ENVIRONMENT=<this repo>/.venv312 uv sync --frozen --extra isaacsim --
 python scripts/train_teacher.py --iters 1500
 python scripts/distill.py --teacher runs/teacher/<run>/model_1499.pt --groups lighting,material --run dr_lm
 python scripts/eval.py --students lm=runs/dr_lm/seed0/student_300.pt
+python scripts/diagnose.py --students none=runs/dr_none/seed0/student_300.pt all=runs/dr_all/seed0/student_300.pt
 python scripts/rollout_gif.py --students none=runs/dr_none/seed0/student_300.pt all=runs/dr_all/seed0/student_300.pt --domain target_a
 ```
 
@@ -86,6 +87,55 @@ Observations:
 - Each single group mostly fixes its own shift and little else. Material DR also helps under lighting and postfx shifts, which change apparent color too. Lighting and postfx DR vary a lot across seeds on the lighting shift (±17, ±21).
 - Randomizing everything costs ~3 points on the source domain and is the only model that transfers to `target_a`. It matches or beats the matching single-group model on lighting, material, postfx and scene shifts (postfx 75 vs 50), but not on camera (32 vs 45), and its material result is the least stable across seeds (±20). With every shift held out at once it drops to 11%.
 - Camera is the hardest group to cover from training ranges alone, for both the single-group and the all-group model.
+
+## Diagnosis: perception or control?
+
+`scripts/diagnose.py` (seed 0 students, 200 episodes per domain) separates the two. In a first pass the state teacher drives every env, so all domains replay the same physical states and only the pixels change (198-200 of 200 envs stay within 2 cm of the source rollout; the rest are left out of the drift metric). On those frames it measures, per student:
+
+- **kp drift**: how far the encoder's spatial-softmax keypoints move from their position on the source frame of the same state.
+- **probe**: error of a linear probe from keypoints to cube position, fit on source frames. Tests whether the cube location is still decodable.
+- **reach action RMSE**: student vs teacher action on the same state, first 60 steps (reach and grasp).
+
+A second pass lets each student act and sorts episodes into success / lifted but missed the goal / never lifted / dropped. Full table: `results/diagnose_seed0.csv`.
+
+| shift | model | kp drift (px) | probe (cm) | reach action RMSE | success | no lift |
+|---|---|---|---|---|---|---|
+| source | no DR | 0.0 | 1.72 | 0.052 | 94% | 3% |
+|  | all | 0.0 | 2.6 | 0.064 | 90% | 4% |
+| lighting | no DR | 3.01 | 7.37 | 0.179 | 44% | 47% |
+|  | same group | 1.45 | 2.98 | 0.066 | 88% | 7% |
+|  | all | 1.15 | 3.12 | 0.073 | 86% | 8% |
+| material | no DR | 5.27 | 17.13 | 0.558 | 0% | 100% |
+|  | same group | 1.39 | 3.43 | 0.075 | 74% | 10% |
+|  | all | 1.44 | 4.22 | 0.097 | 52% | 28% |
+| camera | no DR | 3.24 | 12.82 | 0.277 | 8% | 78% |
+|  | same group | 2.77 | 9.93 | 0.127 | 52% | 35% |
+|  | all | 3.15 | 11.48 | 0.246 | 24% | 67% |
+| postfx | no DR | 5.03 | 16.09 | 0.456 | 2% | 98% |
+|  | same group | 2.43 | 5.15 | 0.241 | 36% | 50% |
+|  | all | 2.24 | 7.19 | 0.113 | 70% | 16% |
+| scene | no DR | 3.52 | 8.44 | 0.180 | 30% | 49% |
+|  | same group | 1.24 | 2.28 | 0.069 | 88% | 4% |
+|  | all | 1.4 | 3.52 | 0.069 | 86% | 9% |
+|  | material | 6.07 | 20.07 | 0.488 | 2% | 84% |
+| target_a | no DR | 5.26 | 20.45 | 0.516 | 2% | 97% |
+|  | all | 2.24 | 5.87 | 0.094 | 74% | 15% |
+
+![](media/keypoints.png)
+
+*The 12 keypoints most correlated with cube position, step 20 of one episode. Top: no DR, bottom: all groups. Columns: source, held-out lighting, material, camera, postfx. Under the material shift two of the no-DR student's keypoints jump onto the table.*
+
+What it shows:
+
+- **Failures are perception failures.** Under the material, postfx and combined shifts the untrained student's probe error goes from 1.7 cm to 16-20 cm, its reach actions are 9-11x further from the teacher's, and 97-100% of its episodes never lift the cube. A student randomized on that group keeps the cube decodable (probe 3-6 cm) and keypoint drift under 2.5 px.
+- **Once the cube is lifted, the policy mostly finishes.** Across all 56 model x domain cells, at most 5% of episodes drop the cube and at most 22% lift it but miss the goal; the gap to success is almost entirely "never lifted". Extra data should target seeing and reaching the cube, not grasp or transport.
+- **Material DR has a blind spot that scene DR covers.** The material-only student fails the scene shift (2%) with the largest keypoint drift in the table (6.1 px) and a 20 cm probe error. It was trained to ignore the cube's color, and the held-out distractors are saturated objects in a hue it has never seen; it appears to lock onto them. The no-DR student, keyed on red, is fooled less (30%).
+- **Camera: the probe does not apply, the action error does.** A probe fit at the nominal viewpoint is wrong for any student once the camera moves (10-13 cm everywhere), so it can't rank them. Reach action error can: 0.13 for camera-only DR vs 0.25 for all groups and 0.28 for no DR. The all-group student acts almost as badly as the unrandomized one on held-out viewpoints, matching its lower success.
+
+Two problems the paired setup exposed along the way:
+
+- The DR event drew from the same RNG as the task, and the number of draws depends on the domain, so "same seed" did not mean the same cube spawn across domains (up to 37 cm apart). Fine for the success table, where each domain is compared across models, but it broke pairing; the diagnosis runs DR on its own RNG state.
+- Source-domain reach error first came out ~10x too high. Isaac Lab defaults to `num_rerenders_on_reset = 0`, so the first observation of every episode shows the previous episode's frame. This also holds during training and evaluation (1 of 250 steps per episode); the diagnosis skips that frame.
 
 Teacher (state, 4096 envs, 1500 iterations): 100% on the training scene.
 

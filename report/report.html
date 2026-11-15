@@ -34,7 +34,7 @@
 <div class="sub">An ablation of five randomization groups for an RGB Franka lift policy in Isaac Lab 3.0 &middot; November 2026 &middot; <code>github.com/CarlottaSeal/visual-dr-manipulation</code></div>
 
 <div class="abstract">
-<p><b>Summary.</b> A state-based PPO teacher is distilled with DAgger into an RGB + proprioception student for a Franka Panda cube lift. The student is trained under seven visual randomization settings (none, each of five groups alone, all five) and evaluated on held-out visual domains whose values lie outside the training ranges, either one group at a time or all at once. Without randomization the student reaches 95.7% on the training appearance but fails almost completely when any held-out factor other than lighting or scene changes. Each single group mostly protects against its own shift. Randomizing all groups costs about 3 points on the source domain, matches or beats the single-group model on four of five shifts, and is the only setting that survives the combined in-range shift (83%). The camera group is the weak spot (32% vs 45% for camera-only), and when every factor is held out at once even the all-group student drops to 11%. Results are means over 3 seeds, 200 episodes per cell.</p>
+<p><b>Summary.</b> A state-based PPO teacher is distilled with DAgger into an RGB + proprioception student for a Franka Panda cube lift. The student is trained under seven visual randomization settings (none, each of five groups alone, all five) and evaluated on held-out visual domains whose values lie outside the training ranges, either one group at a time or all at once. Without randomization the student reaches 95.7% on the training appearance but fails almost completely when any held-out factor other than lighting or scene changes. Each single group mostly protects against its own shift. Randomizing all groups costs about 3 points on the source domain, matches or beats the single-group model on four of five shifts, and is the only setting that survives the combined in-range shift (83%). The camera group is the weak spot (32% vs 45% for camera-only), and when every factor is held out at once even the all-group student drops to 11%. Results are means over 3 seeds, 200 episodes per cell. A paired diagnosis (Section 6) shows the failures are perceptual: under a shift the student loses track of the cube and never lifts it, while grasping and transport rarely fail.</p>
 </div>
 
 <h2>1. Task and setup</h2>
@@ -130,17 +130,65 @@
 <figcaption>Figure 3. Six target_a episodes, unrandomized (top row of each frame) vs all-group student (bottom row), at mid-episode and at the end. Green border: episode succeeded. Animated versions are in <code>media/</code>.</figcaption>
 </figure>
 
-<h2>6. Limitations</h2>
+<h2>6. Diagnosis: perception or control?</h2>
+<p>The success table says where students fail, not why. <code>scripts/diagnose.py</code> separates perception from control on the seed-0 students. In a first pass the state teacher drives every env, so every domain replays the same physical states and only the pixels change; 198&ndash;200 of 200 envs stay within 2 cm of the source rollout, and the rest are left out of the drift metric. On those frames, for each student:</p>
+<ul>
+<li><b>keypoint drift</b>: mean displacement of the 256 spatial-softmax keypoints from their position on the source frame of the same state;</li>
+<li><b>probe error</b>: a ridge regression from keypoints to cube position, fit on source frames of 150 envs and tested on the other 50 in each domain;</li>
+<li><b>reach action RMSE</b>: student vs teacher action on the same state over the first 60 steps (reach and grasp).</li>
+</ul>
+<p>A second, closed-loop pass sorts each student's episodes into success, lifted but missed the goal, never lifted, and dropped.</p>
+<table>
+<tr><th>shift</th><th>model</th><th class="n">kp drift (px)</th><th class="n">probe (cm)</th><th class="n">reach act. RMSE</th><th class="n">success</th><th class="n">no lift</th></tr>
+<tr><td>source</td><td>no DR</td><td class="n">0.0</td><td class="n">1.72</td><td class="n">0.052</td><td class="n">94%</td><td class="n">3%</td></tr>
+<tr><td></td><td>all</td><td class="n">0.0</td><td class="n">2.6</td><td class="n">0.064</td><td class="n">90%</td><td class="n">4%</td></tr>
+<tr><td>lighting</td><td>no DR</td><td class="n">3.01</td><td class="n">7.37</td><td class="n">0.179</td><td class="n">44%</td><td class="n">47%</td></tr>
+<tr><td></td><td>same group</td><td class="n">1.45</td><td class="n">2.98</td><td class="n">0.066</td><td class="n">88%</td><td class="n">7%</td></tr>
+<tr><td></td><td>all</td><td class="n">1.15</td><td class="n">3.12</td><td class="n">0.073</td><td class="n">86%</td><td class="n">8%</td></tr>
+<tr><td>material</td><td>no DR</td><td class="n">5.27</td><td class="n">17.13</td><td class="n">0.558</td><td class="n">0%</td><td class="n">100%</td></tr>
+<tr><td></td><td>same group</td><td class="n">1.39</td><td class="n">3.43</td><td class="n">0.075</td><td class="n">74%</td><td class="n">10%</td></tr>
+<tr><td></td><td>all</td><td class="n">1.44</td><td class="n">4.22</td><td class="n">0.097</td><td class="n">52%</td><td class="n">28%</td></tr>
+<tr><td>camera</td><td>no DR</td><td class="n">3.24</td><td class="n">12.82</td><td class="n">0.277</td><td class="n">8%</td><td class="n">78%</td></tr>
+<tr><td></td><td>same group</td><td class="n">2.77</td><td class="n">9.93</td><td class="n">0.127</td><td class="n">52%</td><td class="n">35%</td></tr>
+<tr><td></td><td>all</td><td class="n">3.15</td><td class="n">11.48</td><td class="n">0.246</td><td class="n">24%</td><td class="n">67%</td></tr>
+<tr><td>postfx</td><td>no DR</td><td class="n">5.03</td><td class="n">16.09</td><td class="n">0.456</td><td class="n">2%</td><td class="n">98%</td></tr>
+<tr><td></td><td>same group</td><td class="n">2.43</td><td class="n">5.15</td><td class="n">0.241</td><td class="n">36%</td><td class="n">50%</td></tr>
+<tr><td></td><td>all</td><td class="n">2.24</td><td class="n">7.19</td><td class="n">0.113</td><td class="n">70%</td><td class="n">16%</td></tr>
+<tr><td>scene</td><td>no DR</td><td class="n">3.52</td><td class="n">8.44</td><td class="n">0.180</td><td class="n">30%</td><td class="n">49%</td></tr>
+<tr><td></td><td>same group</td><td class="n">1.24</td><td class="n">2.28</td><td class="n">0.069</td><td class="n">88%</td><td class="n">4%</td></tr>
+<tr><td></td><td>all</td><td class="n">1.4</td><td class="n">3.52</td><td class="n">0.069</td><td class="n">86%</td><td class="n">9%</td></tr>
+<tr><td></td><td>material</td><td class="n">6.07</td><td class="n">20.07</td><td class="n">0.488</td><td class="n">2%</td><td class="n">84%</td></tr>
+<tr><td>target_a</td><td>no DR</td><td class="n">5.26</td><td class="n">20.45</td><td class="n">0.516</td><td class="n">2%</td><td class="n">97%</td></tr>
+<tr><td></td><td>all</td><td class="n">2.24</td><td class="n">5.87</td><td class="n">0.094</td><td class="n">74%</td><td class="n">15%</td></tr>
+</table>
+<figure>
+<img src="../media/keypoints.png">
+<figcaption>Figure 4. The 12 keypoints most correlated with cube position, step 20 of one episode. Top: no DR, bottom: all groups. Columns: source, held-out lighting, material, camera, postfx. Under the material shift two of the unrandomized student's keypoints jump onto the table.</figcaption>
+</figure>
+<ul>
+<li><b>Failures are perception failures.</b> Under the material, postfx and combined shifts the unrandomized student's probe error rises from 1.7 cm to 16&ndash;20 cm, its reach actions are 9&ndash;11&times; further from the teacher's, and 97&ndash;100% of its episodes never lift the cube. Students randomized on the shifted group keep the probe at 3&ndash;6 cm and keypoint drift under 2.5 px.</li>
+<li><b>Once the cube is lifted, the policy mostly finishes.</b> Over all 56 model&ndash;domain cells at most 5% of episodes drop the cube and at most 22% lift it but miss the goal; the gap to success is almost entirely "never lifted". More data should target seeing and reaching the cube, not grasping or transport.</li>
+<li><b>Material randomization opens a blind spot that scene randomization covers.</b> The material-only student fails the scene shift (2%) with the largest keypoint drift in the table (6.1 px) and a 20 cm probe error. Trained to ignore the cube's color, it is drawn to the held-out distractors, which are saturated objects in an unseen hue; it appears to lock onto them instead of the cube. The unrandomized student, keyed on red, is fooled less (30%).</li>
+<li><b>For the camera shift the probe is not informative, the action error is.</b> A probe fit at the nominal viewpoint is wrong for every student once the camera moves (10&ndash;13 cm), so it cannot rank them. Reach action error can: 0.13 for camera-only randomization, 0.25 for all groups, 0.28 without randomization. The all-group student acts almost as badly as the unrandomized one on held-out viewpoints, consistent with its lower success.</li>
+</ul>
+<h3>Problems the paired setup exposed</h3>
+<ul>
+<li>The randomization event drew from the same RNG as the task, and the number of draws depends on the domain, so a shared seed did not give the same cube spawn across domains (up to 37 cm apart). The success comparison is unaffected, since each domain is compared across models with identical draws, but pairing across domains needed the randomization moved onto its own RNG state.</li>
+<li>Source-domain reach error first came out about ten times too high. Isaac Lab's default <code>num_rerenders_on_reset = 0</code> means the first observation of every episode is the previous episode's frame. This also holds in training and evaluation (1 of 250 steps); the diagnosis skips that frame.</li>
+</ul>
+
+<h2>7. Limitations</h2>
 <ul>
 <li>Sim-to-sim only. The held-out domains are rendered by the same engine as the training domains; real-camera effects such as motion blur, exposure lag and lens distortion are not modeled.</li>
 <li>Three seeds give a rough variance estimate, not a tight one; several conclusions above rest on differences of 10&ndash;15 points with standard deviations of similar size.</li>
+<li>The diagnosis covers seed 0 only.</li>
 <li>One task, one camera, one network. The camera result in particular may depend on the spatial-softmax encoder.</li>
 <li>Under the largest held-out camera offsets the top of the arm can leave the frame (the cube on the table stays in view), so part of the camera drop may come from losing arm context.</li>
 <li>The teacher was trained on a modified reward (Section 1), so absolute numbers are not comparable with the stock task.</li>
 </ul>
 
-<h2>7. Reproducing</h2>
-<p><code>scripts/train_teacher.py</code> trains the teacher, <code>scripts/run_ablation.ps1 -Seeds 0,1,2</code> distills all 21 students, <code>scripts/eval.py</code> evaluates them, <code>scripts/plot_results.py</code> draws Figures 1&ndash;2 from <code>results/seed*.csv</code>, and <code>scripts/rollout_gif.py</code> records the rollouts.</p>
+<h2>8. Reproducing</h2>
+<p><code>scripts/train_teacher.py</code> trains the teacher, <code>scripts/run_ablation.ps1 -Seeds 0,1,2</code> distills all 21 students, <code>scripts/eval.py</code> evaluates them, <code>scripts/plot_results.py</code> draws Figures 1&ndash;2 from <code>results/seed*.csv</code>, <code>scripts/diagnose.py</code> produces Section 6, and <code>scripts/rollout_gif.py</code> records the rollouts.</p>
 
 </body>
 </html>
