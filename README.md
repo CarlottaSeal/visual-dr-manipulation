@@ -224,7 +224,7 @@ The teacher sorts these into three kinds:
 
 For the last case a teacher-driven pass measures student vs teacher action on the same states (`results/nonvisual_rmse.csv`). The error is 0.04 at nominal and 0.11-0.13 with the stiff arm, so the students are already wrong per step on the states the teacher visits, not only drifting in closed loop. The image is the same kind of image; what changes is the proprioceptive input (joint velocities, tracking error, last action). The likely reason is that the students were distilled only on states the nominal arm visits, while the PPO teacher saw a much wider spread during training; that is not tested further here.
 
-Two things follow. Failure buckets alone don't separate perception from control (latency and a soft arm both show up as "no lift"); the privileged-state teacher does. And the student inherits the teacher's dynamics blind spots on top of its own, so dynamics randomization has to go into both stages.
+Two things follow. Failure buckets alone don't separate perception from control (command delay, image delay and the visual shifts all end mostly in "no lift"); the privileged-state teacher does. And the student inherits the teacher's dynamics blind spots on top of its own, so dynamics randomization has to go into both stages.
 
 Teacher (state, 4096 envs, 1500 iterations): 100% on the training scene.
 
