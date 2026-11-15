@@ -31,6 +31,7 @@ python scripts/eval.py --students lm=runs/dr_lm/seed0/student_300.pt
 python scripts/diagnose.py --students none=runs/dr_none/seed0/student_300.pt all=runs/dr_all/seed0/student_300.pt
 python scripts/distill.py --teacher runs/teacher/<run>/model_1499.pt --groups lighting_v2 --init runs/dr_lighting/seed0/student_300.pt --iters 100 --beta_iters 0 --run ft_lighting_v2
 python scripts/eval.py --students v2=runs/ft_lighting_v2/seed0/student_100.pt --domains source,morning,evening,evening:lamp_temp,evening-dome
+python scripts/eval_nonvisual.py --students all=runs/dr_all/seed0/student_300.pt --dynamics stiffness=2 --act_delay 0,1,2 --img_delay 2
 python scripts/rollout_gif.py --students none=runs/dr_none/seed0/student_300.pt all=runs/dr_all/seed0/student_300.pt --domain target_a
 ```
 
@@ -186,6 +187,44 @@ What it shows:
 - **Performance on the rare corner is unstable across checkpoints.** Continuing the v2 run without a restart, evening success moves between 12% and 62% from one 50-iteration checkpoint to the next while source stays between 75% and 99% (`results/evening_checkpoints.csv`, `v2_*` rows; the continuous 200-iteration run is `v2_200_continuous` in the seed 1-2 files). A checkpoint picked on source or training success says nothing about the evening. Why the restart from iteration 100 does so much better than continuing is not established here.
 
 The deployment condition has to be in the regression set used to pick checkpoints, not just checked once after training.
+
+## Failures the camera can't see: latency and dynamics
+
+Visual DR closes appearance gaps. `scripts/eval_nonvisual.py` keeps the source visuals and changes what the pixels don't show: command latency (actions reach the robot k policy steps late, 20 ms each), image latency (the student sees the frame from k steps ago, proprioception stays current), cube mass, cube friction, and arm PD gains (set once at startup). The state teacher runs alongside as a reference that never looks at pixels.
+
+Success (%); all = mean of the three all-group seeds, buckets are for the all-group students:
+
+| shift | teacher | no DR | all | missed goal | no lift | dropped |
+|---|---|---|---|---|---|---|
+| none | 100 | 89.5 | 92.5 | 3.2 | 3.2 | 1.2 |
+| action delay 20 ms | 52.5 | 64.0 | 51.0 | 23.8 | 17.8 | 7.3 |
+| action delay 40 ms | 7.0 | 16.5 | 10.3 | 19.0 | 55.2 | 15.5 |
+| action delay 60 ms | 1.0 | 5.0 | 0.8 | 7.7 | 60.2 | 31.3 |
+| image delay 20 ms | - | 85.5 | 83.2 | 7.2 | 5.8 | 3.8 |
+| image delay 40 ms | - | 74.0 | 73.3 | 7.8 | 15.7 | 3.2 |
+| image delay 80 ms | - | 42.0 | 48.7 | 11.5 | 34.0 | 5.8 |
+| image delay 160 ms | - | 19.5 | 24.2 | 10.3 | 59.2 | 6.3 |
+| cube mass x2 | 99.5 | 88.0 | 91.5 | 3.0 | 3.3 | 2.2 |
+| cube mass x4 | 99.5 | 82.5 | 80.0 | 10.8 | 4.7 | 4.5 |
+| cube mass x8 | 75.5 | 51.5 | 41.0 | 42.2 | 6.8 | 10.0 |
+| cube friction 0.2 | 100 | 88.5 | 92.3 | 2.5 | 3.5 | 1.7 |
+| arm stiffness x0.5 | 49.0 | 5.5 | 8.0 | 62.5 | 21.5 | 8.0 |
+| arm stiffness x0.25 | 0 | 0 | 0 | 28.5 | 68.3 | 3.2 |
+| arm stiffness x2 | 99.0 | 59.0 | 68.8 | 27.8 | 2.3 | 1.0 |
+| arm damping x0.25 | 97.5 | 83.0 | 89.8 | 4.3 | 3.8 | 2.0 |
+| arm damping x4 | 82.0 | 61.5 | 60.5 | 12.5 | 20.5 | 6.5 |
+
+The cube mass is 0.216 kg. Friction 0.5 is the default and reproduces the nominal row (`results/nonvisual.csv`).
+
+The teacher sorts these into three kinds:
+
+- **Teacher fails too: control and dynamics.** Command latency, a softer arm, a much heavier cube. 20 ms of command delay halves the teacher, 40 ms breaks it. Visual DR is irrelevant here (all ≈ no DR). The fix belongs in the teacher: train it with latency and gain randomization, then distill.
+- **Only the students fail, pixels late: timing.** Image delay doesn't touch the teacher by construction. The students fail the way they do under visual shifts (never lift), and visual DR doesn't help either, since every frame is in distribution, just old.
+- **Only the students fail, nothing visual changed: proprioceptive shift.** With a 2x stiffer arm the teacher stays at 99% and the students drop to 59-69%, mostly lifting the cube and missing the goal.
+
+For the last case a teacher-driven pass measures student vs teacher action on the same states (`results/nonvisual_rmse.csv`). The error is 0.04 at nominal and 0.11-0.13 with the stiff arm, so the students are already wrong per step on the states the teacher visits, not only drifting in closed loop. The image is the same kind of image; what changes is the proprioceptive input (joint velocities, tracking error, last action). The likely reason is that the students were distilled only on states the nominal arm visits, while the PPO teacher saw a much wider spread during training; that is not tested further here.
+
+Two things follow. Failure buckets alone don't separate perception from control (latency and a soft arm both show up as "no lift"); the privileged-state teacher does. And the student inherits the teacher's dynamics blind spots on top of its own, so dynamics randomization has to go into both stages.
 
 Teacher (state, 4096 envs, 1500 iterations): 100% on the training scene.
 
