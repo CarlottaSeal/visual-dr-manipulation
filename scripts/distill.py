@@ -23,6 +23,7 @@ parser.add_argument("--lr", type=float, default=3e-4)
 parser.add_argument("--seed", type=int, default=0)
 parser.add_argument("--groups", default="", help="comma list of DR groups to train under; empty = no DR")
 parser.add_argument("--run", default="baseline")
+parser.add_argument("--init", default="", help="student checkpoint to fine-tune from")
 add_launcher_args(parser)
 args = parser.parse_args()
 
@@ -62,6 +63,8 @@ with launch_simulation(cfg, args):
     proprio_dim = obs["student_proprio"].shape[1]
     img = obs["student_rgb"].shape[1:]
     student = VisionStudent(proprio_dim, env.num_actions, img_size=img[0]).to(dev)
+    if args.init:
+        student.load_state_dict(torch.load(args.init, map_location=dev))
     opt = torch.optim.AdamW(student.parameters(), lr=args.lr)
 
     buf_rgb = torch.empty((args.buffer, *img), dtype=torch.uint8, device=dev)
@@ -86,7 +89,7 @@ with launch_simulation(cfg, args):
     reached = torch.zeros(base.num_envs, dtype=torch.bool, device=dev)
     t0 = time.time()
     for it in range(args.iters):
-        beta = max(0.0, 1.0 - it / args.beta_iters)
+        beta = max(0.0, 1.0 - it / args.beta_iters) if args.beta_iters else 0.0
         student.eval()
         rew_sum, succ, eps = 0.0, 0, 0
         with torch.no_grad():

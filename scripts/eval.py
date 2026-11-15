@@ -29,7 +29,7 @@ import torch
 
 import envs  # noqa: F401
 from envs.franka_lift_vision import goal_reached
-from envs.visual_dr import DOMAINS, FrankaLiftDREnvCfg, postfx_rgb
+from envs.visual_dr import DOMAINS, domain, FrankaLiftDREnvCfg, postfx_rgb
 from networks.vision_encoder import VisionStudent
 
 
@@ -72,7 +72,7 @@ with launch_simulation(cfg, args):
     steps = base.max_episode_length
     results = {}
     for dom in domains:
-        dr.r = DOMAINS[dom]
+        dr.r = domain(dom)
         for name, net in students.items():
             t0 = time.time()
             torch.manual_seed(args.seed)

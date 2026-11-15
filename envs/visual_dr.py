@@ -5,7 +5,7 @@ Instead, visual-only prims are layered on top (table cover, cube skin, backdrop,
 a lamp per env) and those are what gets randomized. Everything is resampled on episode reset.
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import torch
 
@@ -20,6 +20,7 @@ GROUPS = ("lighting", "material", "camera", "postfx", "scene")
 CUBE_SKIN = 0.0615  # local size; the cube prim is scaled by 0.8 -> ~4.9 cm, just over the DexCube visual
 LAMP_NOMINAL = 3e5
 LAMP_POS = (0.8, 0.5, 1.2)
+DOME_NOMINAL = 250.0
 PARKED = (0.3, 0.0, -0.5)  # under the table
 NOMINAL_MAT = {"cover": ((0.45, 0.42, 0.38), 0.7), "skin": ((0.8, 0.1, 0.1), 0.4), "backdrop": ((0.7, 0.7, 0.7), 0.9)}
 POSTFX_NOMINAL = {"brightness": 1.0, "contrast": 1.0, "saturation": 1.0, "gamma": 1.0, "noise": 0.0, "blur": 0.0}
@@ -86,6 +87,7 @@ class Ranges:
     lamp_temp: object = None  # K
     lamp_xy: object = None  # horizontal distance from above the table center (m)
     lamp_z: object = None
+    dome: object = None  # multiplier on DOME_NOMINAL; one global value, the dome is shared by all envs
     # material
     cube_hsv: object = None
     cover_hsv: object = None
@@ -122,6 +124,11 @@ TRAIN = {
     "scene": dict(backdrop_hsv=(HUE_TRAIN, (0.0, 0.8), (0.05, 0.95)), distractor_hsv=(HUE_TRAIN, (0.3, 1.0), (0.2, 1.0)),
                   distractors=(0, 3), distractor_ids=(0, 1, 2)),
 }
+# after the evening diagnosis: warmer lamps and a dimmable room fill
+TRAIN["lighting_v2"] = dict(TRAIN["lighting"], lamp_temp=(2000.0, 8000.0), dome=(0.1, 1.0))
+# second pass: v2 covers the warm-and-dim corner but rarely samples it (<2%); half the draws now land there
+TRAIN["lighting_v3"] = dict(TRAIN["lighting_v2"], lamp_temp=[(2000.0, 3000.0), (2000.0, 8000.0)],
+                            dome=[(0.1, 0.3), (0.1, 1.0)])
 
 # held out: every value lies outside the training range above
 TEST = {
@@ -153,6 +160,26 @@ DOMAINS = {
     "target_b": ranges(GROUPS, TEST),
 }
 
+# deployment scenarios, not part of any training table. Morning: daylight-white lamp high over the
+# table. Evening: the room fill drops and the only key light is a dim warm lamp low off to the side.
+DEPLOY = {
+    "morning": Ranges(lamp_intensity=(1.0, 1.3), lamp_temp=(5500.0, 6500.0), lamp_xy=(0.1, 0.3), lamp_z=(1.2, 1.5)),
+    "evening": Ranges(lamp_intensity=(0.3, 0.5), lamp_temp=(2200.0, 2600.0), lamp_xy=(0.8, 0.9), lamp_z=(0.45, 0.55),
+                      dome=(0.15, 0.25)),
+}
+ALL_DOMAINS = {**DOMAINS, **DEPLOY}
+
+
+def domain(spec):
+    """'evening', 'evening:dome+lamp_temp' (only those factors of evening), 'evening-dome' (evening, dome nominal)."""
+    if ":" in spec:
+        name, keep = spec.split(":")
+        return Ranges(**{k: getattr(ALL_DOMAINS[name], k) for k in keep.split("+")})
+    if "-" in spec:
+        name, drop = spec.split("-")
+        return replace(ALL_DOMAINS[name], **{k: None for k in drop.split("+")})
+    return ALL_DOMAINS[spec]
+
 
 def hsv_to_rgb(h, s, v):
     k = (torch.tensor([5.0, 3.0, 1.0], device=h.device) + h[:, None] * 6) % 6
@@ -179,6 +206,7 @@ class VisualDR(ManagerTermBase):
         prim = lambda i, name: stage.GetPrimAtPath(f"/World/envs/env_{i}/{name}")
         self.lamps = [UsdLux.SphereLight(prim(i, "Lamp")) for i in range(n)]
         self.lamp_xf = [prim(i, "Lamp").GetAttribute("xformOp:translate") for i in range(n)]
+        self.dome = UsdLux.DomeLight(stage.GetPrimAtPath("/World/light"))
         self.dist_xf = [[prim(i, f"Distractor{k}").GetAttribute("xformOp:translate") for k in range(len(DISTRACTORS))]
                         for i in range(n)]
         # RTX adds a uniform ambient term by default, which flattens the lamp randomization
@@ -233,7 +261,9 @@ class VisualDR(ManagerTermBase):
             pos = torch.stack([0.5 + rad * ang.cos(), rad * ang.sin(), self._u(r.lamp_z or (1.2, 1.2), n)], 1).tolist()
         else:
             pos = [LAMP_POS] * n
+        dome = DOME_NOMINAL * (self._u(r.dome, 1).item() if r.dome is not None else 1.0)
         with self.Sdf.ChangeBlock():
+            self.dome.GetIntensityAttr().Set(dome)
             for j, i in enumerate(ids):
                 self.lamps[i].GetIntensityAttr().Set(inten[j])
                 self.lamps[i].GetColorTemperatureAttr().Set(temp[j])
@@ -314,5 +344,5 @@ class FrankaLiftDREnvCfg(FrankaLiftVisionEnvCfg):
         super().__post_init__()
         add_dr_assets(self.scene)
         # the shared dome now only fills in; the per-env lamp does the key lighting
-        self.scene.light.spawn.intensity = 250.0
+        self.scene.light.spawn.intensity = DOME_NOMINAL
         self.events.visual_dr = EventTermCfg(func=VisualDR, mode="reset", params={"ranges": self.dr_ranges})

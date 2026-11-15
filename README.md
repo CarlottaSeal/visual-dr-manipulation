@@ -29,6 +29,8 @@ python scripts/train_teacher.py --iters 1500
 python scripts/distill.py --teacher runs/teacher/<run>/model_1499.pt --groups lighting,material --run dr_lm
 python scripts/eval.py --students lm=runs/dr_lm/seed0/student_300.pt
 python scripts/diagnose.py --students none=runs/dr_none/seed0/student_300.pt all=runs/dr_all/seed0/student_300.pt
+python scripts/distill.py --teacher runs/teacher/<run>/model_1499.pt --groups lighting_v2 --init runs/dr_lighting/seed0/student_300.pt --iters 100 --beta_iters 0 --run ft_lighting_v2
+python scripts/eval.py --students v2=runs/ft_lighting_v2/seed0/student_100.pt --domains source,morning,evening,evening:lamp_temp,evening-dome
 python scripts/rollout_gif.py --students none=runs/dr_none/seed0/student_300.pt all=runs/dr_all/seed0/student_300.pt --domain target_a
 ```
 
@@ -136,6 +138,54 @@ Two problems the paired setup exposed along the way:
 
 - The DR event drew from the same RNG as the task, and the number of draws depends on the domain, so "same seed" did not mean the same cube spawn across domains (up to 37 cm apart). Fine for the success table, where each domain is compared across models, but it broke pairing; the diagnosis runs DR on its own RNG state.
 - Source-domain reach error first came out ~10x too high. Isaac Lab defaults to `num_rerenders_on_reset = 0`, so the first observation of every episode shows the previous episode's frame. This also holds during training and evaluation (1 of 250 steps per episode); the diagnosis skips that frame.
+
+## Case study: works in the morning, fails in the evening
+
+A repair loop on one deployment condition, run end to end on the lighting-only student. Two scenarios outside every training table (`DEPLOY` in `envs/visual_dr.py`):
+
+- **morning**: daylight-white lamp (5500-6500 K) high over the table.
+- **evening**: the room fill (dome light) drops to 15-25%, and the only key light is a dim 2200-2600 K lamp low off to one side.
+
+The dome is a new factor. It is one prim shared by all envs and is resampled on every reset call, so during training (staggered resets) it can change mid-episode; in evaluation all envs reset together and it holds for the whole episode.
+
+**1. Symptom.** The lighting student scores 93% in the morning and 0.5% in the evening, although it scores 78 ± 22% on the held-out lighting shift.
+
+**2. Perception or control.** `diagnose.py` (seed 0): in the evening the cube probe error goes from 1.6 to 12.8 cm, keypoints drift 3.7 px and 90% of episodes never lift the cube. Same signature as the visual shifts above.
+
+**3. Which factor.** `domain()` builds partial domains: `evening:lamp_temp` applies only that factor, `evening-dome` applies all but that one. Lighting student, seed 0:
+
+| applied | success |
+|---|---|
+| dome only | 92.5% |
+| lamp position only | 92.5% |
+| lamp intensity only | 92.5% |
+| color temperature only | 45% |
+| evening without dome | 26.5% |
+| full evening | 0.5% |
+
+The color temperature is below the 3500 K training floor and is the main cause. The dim dome is harmless alone but compounds it: the neutral fill no longer dilutes the warm cast. This is also why the held-out lighting shift, which includes warm lamps, did not catch it: there the warm lamp is either very dim (dome dominates) or very bright.
+
+**4. Fix and regenerate.** `lighting_v2` extends the lamp temperature to 2000-8000 K and adds dome 0.1-1.0. The student is fine-tuned from its checkpoint with DAgger under the new ranges (`distill.py --init`, student executes from the first step). `lighting_v3` instead puts half of the temperature and dome draws in the warm-and-dim corner.
+
+Success (%), mean ± std over 3 seeds, 200 episodes per cell:
+
+| model | source | morning | evening | shift_lighting | shift_scene | shift_postfx |
+|---|---|---|---|---|---|---|
+| lighting | 95.7 ± 4.5 | 93.0 ± 3.1 | 0.5 ± 0.9 | 77.5 ± 21.5 | 55.7 ± 7.6 | 6.8 ± 7.1 |
+| + v2, 100 iters | 86.2 ± 5.5 | 83.2 ± 12.8 | 43.7 ± 16.3 | 85.3 ± 13.0 | 68.2 ± 15.9 | 16.3 ± 7.3 |
+| + v2, 100 more (uniform) | 94.2 ± 1.5 | 92.8 ± 2.1 | 80.7 ± 10.5 | 93.3 ± 2.5 | 81.3 ± 5.8 | 19.5 ± 5.3 |
+| + v2, 100 more (v3, targeted) | 88.2 ± 1.6 | 90.3 ± 1.9 | 79.2 ± 12.3 | 87.5 ± 2.8 | 70.8 ± 16.8 | 16.0 ± 2.6 |
+| all groups (reference) | 93.7 ± 1.5 | 93.5 ± 3.5 | 87.3 ± 6.8 | 91.2 ± 1.5 | 90.2 ± 4.8 | 76.2 ± 7.4 |
+
+Both second passes restart from the v2 checkpoint at iteration 100 with a fresh optimizer. Material, camera and target_a are unchanged by the fix (`results/evening_seed{0,1,2}.csv`).
+
+What it shows:
+
+- **The first fix covered the condition but did not learn it.** After v2 the evening sits inside the training ranges, the training-distribution success is ~98%, and evening success is 34-62%. The warm-and-dim corner is under 2% of v2 draws.
+- **Targeted sampling did not beat uniform sampling.** Both reach ~80% in the evening; targeting costs ~6 points on source and 10 on the scene shift. On seed 0 alone uniform looked clearly better (87 vs 67.5), on seeds 1-2 targeted looked clearly better; neither held at 3 seeds.
+- **Performance on the rare corner is unstable across checkpoints.** Continuing the v2 run without a restart, evening success moves between 12% and 62% from one 50-iteration checkpoint to the next while source stays between 75% and 99% (`results/evening_checkpoints.csv`, `v2_*` rows; the continuous 200-iteration run is `v2_200_continuous` in the seed 1-2 files). A checkpoint picked on source or training success says nothing about the evening. Why the restart from iteration 100 does so much better than continuing is not established here.
+
+The deployment condition has to be in the regression set used to pick checkpoints, not just checked once after training.
 
 Teacher (state, 4096 envs, 1500 iterations): 100% on the training scene.
 

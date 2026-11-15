@@ -37,7 +37,7 @@ import torchvision
 
 import envs  # noqa: F401
 from envs.franka_lift_vision import goal_reached, lifted_in_hand
-from envs.visual_dr import DOMAINS, FrankaLiftDREnvCfg, VisualDR, postfx_rgb
+from envs.visual_dr import DOMAINS, domain, FrankaLiftDREnvCfg, VisualDR, postfx_rgb
 from isaaclab_rl.rsl_rl import RslRlVecEnvWrapper, create_rsl_rl_runner
 from isaaclab_rl.rsl_rl.utils import check_rsl_rl_version, handle_deprecated_rsl_rl_cfg
 from isaaclab_tasks.contrib.lift import mdp
@@ -103,7 +103,7 @@ with launch_simulation(cfg, args):
         students[name] = net.eval()
 
     def reset(dom):
-        dr.r = DOMAINS[dom]
+        dr.r = domain(dom)
         torch.manual_seed(args.seed)
         base.seed(args.seed)
         base.reset()
@@ -181,7 +181,7 @@ with launch_simulation(cfg, args):
     # ---- pass 2: closed loop failure breakdown
     for dom in domains:
         for n, net in students.items():
-            dr.r = DOMAINS[dom]
+            dr.r = domain(dom)
             torch.manual_seed(args.seed)
             base.seed(args.seed)
             obs, _ = base.reset()
