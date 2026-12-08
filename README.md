@@ -34,6 +34,9 @@ python scripts/eval.py --students v2=runs/ft_lighting_v2/seed0/student_100.pt --
 python scripts/eval_nonvisual.py --students all=runs/dr_all/seed0/student_300.pt --dynamics stiffness=2 --act_delay 0,1,2 --img_delay 2
 python scripts/eval_cambias.py --students none=runs/dr_none/seed0/student_300.pt camera=runs/dr_camera/seed0/student_300.pt
 python scripts/eval_selfcal.py --students none=runs/dr_none/seed0/student_300.pt
+python scripts/shoulder_sysid.py --real stiffness=36,viscous=4,armature=0.4,static=0.3,dynamic=0.3
+python scripts/train_teacher.py --iters 300 --resume runs/teacher/<run>/model_1499.pt --name ft_ident --shoulder <identified>
+python scripts/shoulder_probe.py --teachers ident=runs/ft_ident/<run>/model_1798.pt --plants nominal stiffness=36,viscous=4
 python scripts/rollout_gif.py --students none=runs/dr_none/seed0/student_300.pt all=runs/dr_all/seed0/student_300.pt --domain target_a
 ```
 
@@ -273,6 +276,45 @@ The nominal carry distance is 1.4 cm.
 - **What it can't fix.** The remaining failures under ±10 cm are grasps, which the goal input doesn't touch. And per-episode spread grows after correction (carry y std 3.2 → 8.6 cm at +10 cm). A likely cause, not tested: training goals span y ±25 cm and z 25-50 cm, and a 5-6 cm correction pushes some goals outside that, where the student was never trained.
 
 A camera DR student needs none of this. For a student without it, a signed residual that is consistent across episodes is the sign of a calibration problem, and proprioception can measure it with no calibration target.
+
+## Case study: identifying the shoulder
+
+The dynamics table above shows the teacher is fragile to a soft arm. This study asks whether identifying the plant beats randomizing over it. The "real robot" is the same sim with hidden shoulder (`panda_joint2`) parameters: realized stiffness 36 instead of 80 (a torque-constant or gearbox error), viscous friction 4, armature 0.4 instead of 0.1, Coulomb friction 0.3. The identifier never reads them. `envs/shoulder.py` writes these per env into PhysX.
+
+Probing one parameter at a time (`scripts/shoulder_probe.py`), the teacher shrugs off friction, viscous friction up to 5 and armature up to 0.5 (≥ 99%). Shoulder stiffness is what matters: 40 → 86%, 24 → 0%, nearly all "missed goal", since the arm sags under gravity.
+
+**Identification** (`scripts/shoulder_sysid.py`).
+- The real robot plays one fixed 4 s open-loop target trajectory (shoulder steps, then a chirp, elbow sine), and its shoulder encoder is recorded with 2 mrad noise.
+- CEM then searches stiffness, viscous, armature and friction over a box (stiffness 20-160, armature 0.02-2 on log scales).
+- Each of 2048 parallel envs is one candidate replaying the same trajectory, so one CEM iteration is one 4 s rollout.
+- 12 iterations, 3 restarts:
+
+![](media/sysid.png)
+
+| | stiffness | viscous | armature | friction | fit RMS |
+|---|---|---|---|---|---|
+| true (hidden) | 36 | 4 | 0.4 | 0.3 | 4.6 mrad |
+| identified | 36.01 | 3.98 | 0.398 | 0.317 | 4.6 mrad |
+| nominal model | 80 | 0 | 0.1 | 0 | 432 mrad |
+
+All three restarts land within 0.01 of each other on stiffness and armature. Friction is the weakest, still drifting toward 0.3 when CEM stopped. The fit sits at the noise floor, the same as the true parameters. The left panel shows why the nominal model is so far off. With the real stiffness the arm sags ~0.3 rad off every target under gravity. The nominal model tracks the target and rings.
+
+PD damping is left out of the search on purpose. With a zero velocity target, damping and viscous friction apply the same torque, so only their sum is observable. A check with the real damping raised from 4 to 7 confirms it: the identifier returns viscous 6.98 (4 + 3) at the same fit error (`results/sysid_alias.csv`). For control it doesn't matter which knob holds the value.
+
+**Does it pay off?** Four teachers, each from the same 1500-iteration checkpoint, evaluated on the real robot and on three other shoulders. The last three got 300 more PPO iterations at 4096 envs. The shoulder DR teacher draws each env's shoulder once from the sysid box. 512 episodes per cell, one seed (`results/shoulder_eval.csv`):
+
+| teacher | nominal | real (hidden) | stiffness 24 | stiffness 60, armature 1 | stiffness 120, viscous 8 |
+|---|---|---|---|---|---|
+| original | 100 | 25.6 | 0 | 97.9 | 97.5 |
+| +300 it, nominal | 99.8 | 71.5 | 0 | 95.7 | 97.3 |
+| +300 it, shoulder DR | 53.9 | 67.6 | 71.9 | 58.8 | 61.5 |
+| +300 it, identified | 94.3 | **100** | 92.4 | 98.2 | 98.4 |
+
+- **The identified teacher solves the real robot** (25.6 → 100%). It costs 6 points on the nominal arm, and transfers to an even softer shoulder (stiffness 24: 92%). Likely it learned to command past the target to cancel the sag, which also helps a softer arm; the actions weren't inspected.
+- **Extra training alone explains part of the gap.** The equal-compute control, more iterations on the nominal arm, also goes from 25.6 to 71.5% on the real robot without ever seeing it. Without that control, the identified teacher's gain would look three times larger than what identification itself adds.
+- **Broad shoulder DR is the worst of the three here.** It is mediocre everywhere (54-72%), including on the nominal arm. The teacher is a memoryless MLP on one state. Across a stiffness range of 8x, the same observation calls for different targets, so it learns a compromise. History in the input, or a much longer run, might change that; neither is tested here.
+
+The real robot here belongs to the same model class the identifier searches. A real arm won't: unmodeled backlash, cable forces and temperature drift would leave a fit floor above the encoder noise. What carries over is the method: one excitation, parallel candidates in sim, and a control that matches compute.
 
 ## Notes
 

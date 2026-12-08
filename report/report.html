@@ -31,10 +31,10 @@
 <body>
 
 <h1>Visual Domain Randomization for Vision-Based Manipulation</h1>
-<div class="sub">An ablation of five randomization groups for an RGB Franka lift policy in Isaac Lab 3.0 &middot; November 2026 &middot; <code>github.com/CarlottaSeal/visual-dr-manipulation</code></div>
+<div class="sub">An ablation of five randomization groups for an RGB Franka lift policy in Isaac Lab 3.0 &middot; November&ndash;December 2026 &middot; <code>github.com/CarlottaSeal/visual-dr-manipulation</code></div>
 
 <div class="abstract">
-<p><b>Summary.</b> A state-based PPO teacher is distilled with DAgger into an RGB + proprioception student for a Franka Panda cube lift. The student is trained under seven visual randomization settings (none, each of five groups alone, all five) and evaluated on held-out visual domains whose values lie outside the training ranges, either one group at a time or all at once. Without randomization the student reaches 95.7% on the training appearance but fails almost completely when any held-out factor other than lighting or scene changes. Each single group mostly protects against its own shift. Randomizing all groups costs about 3 points on the source domain, matches or beats the single-group model on four of five shifts, and is the only setting that survives the combined in-range shift (83%). The camera group is the weak spot (32% vs 45% for camera-only), and when every factor is held out at once even the all-group student drops to 11%. Results are means over 3 seeds, 200 episodes per cell. A paired diagnosis (Section 6) shows the failures are perceptual: under a shift the student loses track of the cube and never lifts it, while grasping and transport rarely fail.</p>
+<p><b>Summary.</b> A state-based PPO teacher is distilled with DAgger into an RGB + proprioception student for a Franka Panda cube lift. The student is trained under seven visual randomization settings (none, each of five groups alone, all five) and evaluated on held-out visual domains whose values lie outside the training ranges, either one group at a time or all at once. Without randomization the student reaches 95.7% on the training appearance but fails almost completely when any held-out factor other than lighting or scene changes. Each single group mostly protects against its own shift. Randomizing all groups costs about 3 points on the source domain, matches or beats the single-group model on four of five shifts, and is the only setting that survives the combined in-range shift (83%). The camera group is the weak spot (32% vs 45% for camera-only), and when every factor is held out at once even the all-group student drops to 11%. Results are means over 3 seeds, 200 episodes per cell. A paired diagnosis (Section 6) shows the failures are perceptual: under a shift the student loses track of the cube and never lifts it, while grasping and transport rarely fail. Sections 7&ndash;10 follow single failure modes past the ablation: a lighting condition outside the training ranges and its repair, shifts that visual DR cannot address (latency, dynamics), a fixed camera miscalibration corrected from proprioception, and identifying a hidden shoulder plant with parallel simulation.</p>
 </div>
 
 <h2>1. Task and setup</h2>
@@ -177,18 +177,115 @@
 <li>Source-domain reach error first came out about ten times too high. Isaac Lab's default <code>num_rerenders_on_reset = 0</code> means the first observation of every episode is the previous episode's frame. This also holds in training and evaluation (1 of 250 steps); the diagnosis skips that frame.</li>
 </ul>
 
-<h2>7. Limitations</h2>
+<h2>7. Case study: works in the morning, fails in the evening</h2>
+<p>A repair loop on one deployment condition, run end to end on the lighting-only student. Two scenarios lie outside every training table: <b>morning</b> (a 5500&ndash;6500 K lamp high over the table) and <b>evening</b> (the room fill drops to 15&ndash;25% and the only key light is a dim 2200&ndash;2600 K lamp low off to one side). The lighting student scores 93% in the morning and 0.5% in the evening, although it scores 78 &plusmn; 22% on the held-out lighting shift. The diagnosis of Section 6 gives the same perceptual signature: the cube probe error goes from 1.6 to 12.8 cm and 90% of episodes never lift.</p>
+<p><b>Which factor.</b> Partial domains apply one evening factor at a time, or all but one (lighting student, seed 0):</p>
+<table>
+<tr><th>applied</th><th class="n">success</th></tr>
+<tr><td>dome only / lamp position only / lamp intensity only</td><td class="n">92.5%</td></tr>
+<tr><td>color temperature only</td><td class="n">45%</td></tr>
+<tr><td>evening without dome</td><td class="n">26.5%</td></tr>
+<tr><td>full evening</td><td class="n">0.5%</td></tr>
+</table>
+<p>The color temperature is below the 3500 K training floor and is the main cause. The dim dome is harmless alone but compounds it: the neutral fill no longer dilutes the warm cast. The held-out lighting shift missed this because there the warm lamp is either very dim (the dome dominates) or very bright.</p>
+<p><b>Fix and regenerate.</b> <code>lighting_v2</code> extends the lamp temperature to 2000&ndash;8000 K and adds a dome range of 0.1&ndash;1.0. The student is fine-tuned from its checkpoint with DAgger under the new ranges. <code>lighting_v3</code> instead puts half of the temperature and dome draws in the warm-and-dim corner. Mean &plusmn; std over 3 seeds:</p>
+<table>
+<tr><th>model</th><th class="n">source</th><th class="n">morning</th><th class="n">evening</th><th class="n">shift lighting</th><th class="n">shift scene</th></tr>
+<tr><td>lighting</td><td class="n">95.7 &plusmn; 4.5</td><td class="n">93.0 &plusmn; 3.1</td><td class="n">0.5 &plusmn; 0.9</td><td class="n">77.5 &plusmn; 21.5</td><td class="n">55.7 &plusmn; 7.6</td></tr>
+<tr><td>+ v2, 100 iters</td><td class="n">86.2 &plusmn; 5.5</td><td class="n">83.2 &plusmn; 12.8</td><td class="n">43.7 &plusmn; 16.3</td><td class="n">85.3 &plusmn; 13.0</td><td class="n">68.2 &plusmn; 15.9</td></tr>
+<tr><td>+ v2, 100 more (uniform)</td><td class="n">94.2 &plusmn; 1.5</td><td class="n">92.8 &plusmn; 2.1</td><td class="n">80.7 &plusmn; 10.5</td><td class="n">93.3 &plusmn; 2.5</td><td class="n">81.3 &plusmn; 5.8</td></tr>
+<tr><td>+ v2, 100 more (v3, targeted)</td><td class="n">88.2 &plusmn; 1.6</td><td class="n">90.3 &plusmn; 1.9</td><td class="n">79.2 &plusmn; 12.3</td><td class="n">87.5 &plusmn; 2.8</td><td class="n">70.8 &plusmn; 16.8</td></tr>
+<tr><td>all groups (reference)</td><td class="n">93.7 &plusmn; 1.5</td><td class="n">93.5 &plusmn; 3.5</td><td class="n">87.3 &plusmn; 6.8</td><td class="n">91.2 &plusmn; 1.5</td><td class="n">90.2 &plusmn; 4.8</td></tr>
+</table>
+<ul>
+<li><b>The first fix covered the condition but did not learn it.</b> After v2 the evening lies inside the training ranges and training-distribution success is ~98%, yet evening success is 34&ndash;62%. The warm-and-dim corner is under 2% of v2 draws.</li>
+<li><b>Targeted sampling did not beat uniform sampling.</b> Both reach ~80% in the evening; targeting costs ~6 points on source and 10 on the scene shift. Seed 0 alone favored uniform, seeds 1&ndash;2 favored targeted; neither held at 3 seeds.</li>
+<li><b>Performance on the rare corner is unstable across checkpoints.</b> Continuing the v2 run, evening success moves between 12% and 62% from one 50-iteration checkpoint to the next while source stays at 75&ndash;99%. The deployment condition has to be in the regression set used to pick checkpoints, not checked once after training.</li>
+</ul>
+
+<h2>8. Failures the camera cannot see: latency and dynamics</h2>
+<p>Visual DR closes appearance gaps. <code>scripts/eval_nonvisual.py</code> keeps the source visuals and changes what the pixels do not show: command latency, image latency, cube mass and friction, and arm PD gains. The state teacher runs alongside as a reference that never looks at pixels. Success (%), "all" is the mean of the three all-group seeds:</p>
+<table>
+<tr><th>shift</th><th class="n">teacher</th><th class="n">no DR</th><th class="n">all</th><th class="n">all: missed goal</th><th class="n">all: no lift</th></tr>
+<tr><td>none</td><td class="n">100</td><td class="n">89.5</td><td class="n">92.5</td><td class="n">3.2</td><td class="n">3.2</td></tr>
+<tr><td>action delay 20 / 40 ms</td><td class="n">52.5 / 7.0</td><td class="n">64.0 / 16.5</td><td class="n">51.0 / 10.3</td><td class="n">23.8 / 19.0</td><td class="n">17.8 / 55.2</td></tr>
+<tr><td>image delay 40 / 160 ms</td><td class="n">&ndash;</td><td class="n">74.0 / 19.5</td><td class="n">73.3 / 24.2</td><td class="n">7.8 / 10.3</td><td class="n">15.7 / 59.2</td></tr>
+<tr><td>cube mass &times;4 / &times;8</td><td class="n">99.5 / 75.5</td><td class="n">82.5 / 51.5</td><td class="n">80.0 / 41.0</td><td class="n">10.8 / 42.2</td><td class="n">4.7 / 6.8</td></tr>
+<tr><td>arm stiffness &times;0.5</td><td class="n">49.0</td><td class="n">5.5</td><td class="n">8.0</td><td class="n">62.5</td><td class="n">21.5</td></tr>
+<tr><td>arm stiffness &times;2</td><td class="n">99.0</td><td class="n">59.0</td><td class="n">68.8</td><td class="n">27.8</td><td class="n">2.3</td></tr>
+<tr><td>arm damping &times;4</td><td class="n">82.0</td><td class="n">61.5</td><td class="n">60.5</td><td class="n">12.5</td><td class="n">20.5</td></tr>
+</table>
+<ul>
+<li><b>Teacher fails too: control and dynamics.</b> 20 ms of command delay halves the teacher and 40 ms breaks it; a softer arm and a much heavier cube hurt it as well. Visual DR is irrelevant here. The fix belongs in the teacher.</li>
+<li><b>Only the students fail, pixels late: timing.</b> Image delay does not touch the teacher by construction; the students fail the way they do under visual shifts, and visual DR does not help since every frame is in distribution, just old.</li>
+<li><b>Only the students fail, nothing visual changed: proprioceptive shift.</b> With a 2&times; stiffer arm the teacher stays at 99% and the students drop to 59&ndash;69%. In a teacher-driven pass their action error on the teacher's own states rises from 0.04 to 0.11&ndash;0.13, so they are wrong per step, not only drifting in closed loop. The likely reason is that they were distilled only on states the nominal arm visits.</li>
+</ul>
+<p>Failure buckets alone do not separate perception from control (command delay, image delay and visual shifts all end mostly in "no lift"); the privileged-state teacher does. The student inherits the teacher's dynamics blind spots on top of its own.</p>
+
+<h2>9. Case study: a miscalibrated camera</h2>
+<p>Camera DR draws a new offset with a random sign every episode. A badly mounted real camera is the other case: one offset, always the same. <code>scripts/eval_cambias.py</code> fixes the camera off its nominal pose for a whole evaluation: <b>shift</b> moves eye and look-at together (the mount slid sideways), <b>aim</b> moves only the look-at point (the mount turned; 6 cm at the table is about 4&deg;). Besides success it records the <b>carry offset</b>: cube minus goal in the robot frame, averaged over the steps after 3 s where the cube is lifted and in hand. 3 seeds, 200 episodes each.</p>
+<figure>
+<img src="../media/cambias.png">
+<figcaption>Figure 5. Carry offset (top) and success (bottom) under a fixed camera shift (left) or aim error (right). Error bars: standard deviation over 3 seeds.</figcaption>
+</figure>
+<ul>
+<li><b>Without camera DR the error is a signed offset, not noise.</b> Shifts of &minus;10/&minus;5/+5/+10 cm put the cube &minus;5.1/&minus;2.8/+2.9/+5.2 cm beside the goal, on the side the camera moved, with std &le; 0.9 cm across seeds.</li>
+<li><b>It happens in the carry, not the grasp.</b> Where the gripper closes moves by under 0.7 cm for every bias. One untested reading: reaching is relative (hand and cube are in the same shifted image), while the goal is an absolute position.</li>
+<li><b>Success hides it.</b> At &plusmn;5 cm success drops 5&ndash;6 points while every carry is ~2.8 cm off to the same side, inside the 5 cm success radius.</li>
+<li><b>Camera DR removes it</b>, within 0.7 cm even at &plusmn;10 cm, past the 8 cm training range.</li>
+</ul>
+<p><b>Correcting it without retraining.</b> While the cube is in the hand, forward kinematics gives its position with no camera involved, so the carry residual can be measured on the robot itself. <code>scripts/eval_selfcal.py</code> runs 20 episodes at the nominal camera once (commissioning) and 20 with the deployed camera, takes the difference of the mean hand-minus-goal residuals as the bias, and subtracts it from the goal the student is given. No-DR students, 3 seeds:</p>
+<table>
+<tr><th>camera</th><th class="n">success before</th><th class="n">after 1 round</th><th class="n">carry y before</th><th class="n">after</th><th class="n">carry distance before</th><th class="n">after</th></tr>
+<tr><td>shift &minus;10 cm</td><td class="n">28.3 &plusmn; 17.9</td><td class="n">76.3 &plusmn; 8.6</td><td class="n">&minus;5.0</td><td class="n">+0.9</td><td class="n">7.5</td><td class="n">4.8</td></tr>
+<tr><td>shift &minus;5 cm</td><td class="n">89.0 &plusmn; 5.2</td><td class="n">89.0 &plusmn; 4.4</td><td class="n">&minus;2.9</td><td class="n">+0.3</td><td class="n">4.0</td><td class="n">2.3</td></tr>
+<tr><td>shift +5 cm</td><td class="n">89.5 &plusmn; 3.5</td><td class="n">89.7 &plusmn; 3.0</td><td class="n">+2.8</td><td class="n">&minus;0.4</td><td class="n">4.0</td><td class="n">2.7</td></tr>
+<tr><td>shift +10 cm</td><td class="n">20.3 &plusmn; 3.0</td><td class="n">74.7 &plusmn; 2.8</td><td class="n">+5.6</td><td class="n">&minus;2.8</td><td class="n">8.0</td><td class="n">7.0</td></tr>
+<tr><td>aim &plusmn;6 cm</td><td class="n">75.3</td><td class="n">79.1</td><td class="n">&plusmn;3.6</td><td class="n">&minus;0.1 / &minus;0.8</td><td class="n">4.7 / 5.0</td><td class="n">3.4 / 3.9</td></tr>
+</table>
+<p>Distances in cm; the nominal carry distance is 1.4 cm. One round of 20 episodes does most of it. More rounds do not help: the student follows a goal shift at about 1.4&times;, so later rounds use half-steps, and they move the estimate within its noise. The remaining failures under &plusmn;10 cm are grasps, which the goal input does not touch, and the per-episode spread grows after correction (carry y std 3.2 &rarr; 8.6 cm at +10 cm), possibly because corrected goals leave the training goal range (not tested).</p>
+
+<h2>10. Case study: identifying the shoulder</h2>
+<p>Section 8 shows the teacher is fragile to a soft arm. This study asks whether identifying the plant beats randomizing over it. The "real robot" is the same simulator with hidden shoulder (<code>panda_joint2</code>) parameters: realized stiffness 36 instead of 80 (a torque-constant or gearbox error), viscous friction 4, armature 0.4 instead of 0.1, Coulomb friction 0.3. Probed one at a time, friction, viscous friction up to 5 and armature up to 0.5 leave the teacher at &ge; 99%; shoulder stiffness 40 gives 86% and 24 gives 0%, almost all "missed goal" as the arm sags under gravity.</p>
+<p><b>Identification.</b> The real robot plays one fixed 4 s open-loop target trajectory (shoulder steps, then a chirp, elbow sine) and its shoulder encoder is recorded with 2 mrad noise. CEM searches stiffness, viscous friction, armature and Coulomb friction over a box (stiffness 20&ndash;160, armature 0.02&ndash;2 on log scales). Each of 2048 parallel envs is one candidate replaying the same trajectory, so one CEM iteration costs one 4 s rollout; 12 iterations, 3 restarts.</p>
+<figure>
+<img src="../media/sysid.png">
+<figcaption>Figure 6. Left: shoulder angle of the real robot under the excitation, with the nominal and identified models replaying the same targets. Right: teacher success on the real robot and on other shoulders, one seed, 512 episodes per bar.</figcaption>
+</figure>
+<table>
+<tr><th></th><th class="n">stiffness</th><th class="n">viscous</th><th class="n">armature</th><th class="n">friction</th><th class="n">fit RMS</th></tr>
+<tr><td>true (hidden)</td><td class="n">36</td><td class="n">4</td><td class="n">0.4</td><td class="n">0.3</td><td class="n">4.6 mrad</td></tr>
+<tr><td>identified</td><td class="n">36.01</td><td class="n">3.98</td><td class="n">0.398</td><td class="n">0.317</td><td class="n">4.6 mrad</td></tr>
+<tr><td>nominal model</td><td class="n">80</td><td class="n">0</td><td class="n">0.1</td><td class="n">0</td><td class="n">432 mrad</td></tr>
+</table>
+<p>All three restarts agree within 0.01 on stiffness and armature; Coulomb friction is the weakest and still drifting when CEM stopped. The fit sits at the noise floor. PD damping is left out of the search on purpose: with a zero velocity target, damping and viscous friction apply the same torque, so only their sum is observable. Raising the real damping from 4 to 7 confirms it: the identifier returns viscous 6.98 (4 + 3) at the same fit error.</p>
+<p><b>Does it pay off?</b> Three teachers get 300 more PPO iterations from the same 1500-iteration checkpoint: on the nominal arm (an equal-compute control), with each env's shoulder drawn once from the sysid box (shoulder DR), and at the identified parameters.</p>
+<table>
+<tr><th>teacher</th><th class="n">nominal</th><th class="n">real (hidden)</th><th class="n">stiffness 24</th><th class="n">stiff. 60, arm. 1</th><th class="n">stiff. 120, visc. 8</th></tr>
+<tr><td>original</td><td class="n">100</td><td class="n">25.6</td><td class="n">0</td><td class="n">97.9</td><td class="n">97.5</td></tr>
+<tr><td>+300 it, nominal</td><td class="n">99.8</td><td class="n">71.5</td><td class="n">0</td><td class="n">95.7</td><td class="n">97.3</td></tr>
+<tr><td>+300 it, shoulder DR</td><td class="n">53.9</td><td class="n">67.6</td><td class="n">71.9</td><td class="n">58.8</td><td class="n">61.5</td></tr>
+<tr><td>+300 it, identified</td><td class="n">94.3</td><td class="n"><b>100</b></td><td class="n">92.4</td><td class="n">98.2</td><td class="n">98.4</td></tr>
+</table>
+<ul>
+<li><b>The identified teacher solves the real robot</b> (25.6 &rarr; 100%) at a cost of 6 points on the nominal arm, and also handles an even softer shoulder (92% at stiffness 24).</li>
+<li><b>Extra training alone explains part of the gap.</b> The equal-compute control goes from 25.6 to 71.5% on the real robot without ever seeing it; without it, the gain from identification would look three times larger than it is.</li>
+<li><b>Broad shoulder DR is the worst of the three here</b>, mediocre everywhere including the nominal arm. The teacher is a memoryless MLP on one state; across an 8&times; stiffness range the same observation calls for different targets, so it learns a compromise. History in the input or a longer run might change this; neither is tested.</li>
+</ul>
+<p>The real robot here belongs to the same model class the identifier searches. A physical arm would not (backlash, cable forces, temperature drift), and its fit would floor above the encoder noise. What carries over is the procedure: one excitation, candidates as parallel envs, and a control matched for compute.</p>
+
+<h2>11. Limitations</h2>
 <ul>
 <li>Sim-to-sim only. The held-out domains are rendered by the same engine as the training domains; real-camera effects such as motion blur, exposure lag and lens distortion are not modeled.</li>
 <li>Three seeds give a rough variance estimate, not a tight one; several conclusions above rest on differences of 10&ndash;15 points with standard deviations of similar size.</li>
-<li>The diagnosis covers seed 0 only.</li>
+<li>The diagnosis covers seed 0 only. The shoulder study (Section 10) uses one seed per teacher, and its "real robot" shares the simulator&apos;s model class.</li>
 <li>One task, one camera, one network. The camera result in particular may depend on the spatial-softmax encoder.</li>
 <li>Under the largest held-out camera offsets the top of the arm can leave the frame (the cube on the table stays in view), so part of the camera drop may come from losing arm context.</li>
 <li>The teacher was trained on a modified reward (Section 1), so absolute numbers are not comparable with the stock task.</li>
 </ul>
 
-<h2>8. Reproducing</h2>
-<p><code>scripts/train_teacher.py</code> trains the teacher, <code>scripts/run_ablation.ps1 -Seeds 0,1,2</code> distills all 21 students, <code>scripts/eval.py</code> evaluates them, <code>scripts/plot_results.py</code> draws Figures 1&ndash;2 from <code>results/seed*.csv</code>, <code>scripts/diagnose.py</code> produces Section 6, and <code>scripts/rollout_gif.py</code> records the rollouts.</p>
+<h2>12. Reproducing</h2>
+<p><code>scripts/train_teacher.py</code> trains the teacher, <code>scripts/run_ablation.ps1 -Seeds 0,1,2</code> distills all 21 students, <code>scripts/eval.py</code> evaluates them, <code>scripts/plot_results.py</code> draws Figures 1&ndash;2 from <code>results/seed*.csv</code>, <code>scripts/diagnose.py</code> produces Section 6, and <code>scripts/rollout_gif.py</code> records the rollouts. Sections 7&ndash;10 use <code>distill.py --init</code> with the <code>lighting_v2</code>/<code>v3</code> groups, <code>eval_nonvisual.py</code>, <code>eval_cambias.py</code>/<code>eval_selfcal.py</code>/<code>plot_cambias.py</code>, and <code>shoulder_probe.py</code>/<code>shoulder_sysid.py</code>/<code>run_shoulder_ft.ps1</code>/<code>plot_sysid.py</code>.</p>
 
 </body>
 </html>

@@ -1,0 +1,1 @@
+static=0.3174,dynamic=0.3174,viscous=3.983,armature=0.3975,stiffness=36.01,damping=4
