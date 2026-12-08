@@ -96,6 +96,8 @@ class Ranges:
     cam_eye: object = None  # m
     cam_target: object = None
     cam_focal: object = None  # mm
+    cam_shift: tuple = None  # fixed (x, y, z) m added to eye and target: the mount moved
+    cam_aim: tuple = None  # fixed (x, y, z) m added to the target only: the mount rotated
     # postfx
     brightness: object = None
     contrast: object = None
@@ -272,6 +274,11 @@ class VisualDR(ManagerTermBase):
         o = self.origins[env_ids]
         eye = torch.tensor(CAM_POS, device=dev) + (self._signed(r.cam_eye, n) if r.cam_eye is not None else 0)
         tgt = torch.tensor(CAM_TARGET, device=dev) + (self._signed(r.cam_target, n) if r.cam_target is not None else 0)
+        if r.cam_shift is not None:
+            eye = eye + torch.tensor(r.cam_shift, device=dev)
+            tgt = tgt + torch.tensor(r.cam_shift, device=dev)
+        if r.cam_aim is not None:
+            tgt = tgt + torch.tensor(r.cam_aim, device=dev)
         self.cam.set_world_poses_from_view(eye + o, tgt + o, env_ids=env_ids)
         K = self.cam.data.intrinsic_matrices.torch[env_ids].clone()
         f = self._u(r.cam_focal, n) if r.cam_focal is not None else CAM_FOCAL

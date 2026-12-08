@@ -32,6 +32,8 @@ python scripts/diagnose.py --students none=runs/dr_none/seed0/student_300.pt all
 python scripts/distill.py --teacher runs/teacher/<run>/model_1499.pt --groups lighting_v2 --init runs/dr_lighting/seed0/student_300.pt --iters 100 --beta_iters 0 --run ft_lighting_v2
 python scripts/eval.py --students v2=runs/ft_lighting_v2/seed0/student_100.pt --domains source,morning,evening,evening:lamp_temp,evening-dome
 python scripts/eval_nonvisual.py --students all=runs/dr_all/seed0/student_300.pt --dynamics stiffness=2 --act_delay 0,1,2 --img_delay 2
+python scripts/eval_cambias.py --students none=runs/dr_none/seed0/student_300.pt camera=runs/dr_camera/seed0/student_300.pt
+python scripts/eval_selfcal.py --students none=runs/dr_none/seed0/student_300.pt
 python scripts/rollout_gif.py --students none=runs/dr_none/seed0/student_300.pt all=runs/dr_all/seed0/student_300.pt --domain target_a
 ```
 
@@ -227,6 +229,50 @@ For the last case a teacher-driven pass measures student vs teacher action on th
 Two things follow. Failure buckets alone don't separate perception from control (command delay, image delay and the visual shifts all end mostly in "no lift"); the privileged-state teacher does. And the student inherits the teacher's dynamics blind spots on top of its own, so dynamics randomization has to go into both stages.
 
 Teacher (state, 4096 envs, 1500 iterations): 100% on the training scene.
+
+## Case study: a miscalibrated camera
+
+Camera DR draws a new offset with a random sign every episode. A badly mounted real camera is the other case: one offset, always the same. `scripts/eval_cambias.py` fixes the camera off its nominal pose for a whole evaluation, in two ways: **shift** moves eye and look-at point together (the mount slid sideways), **aim** moves only the look-at point (the mount turned; 6 cm at the table is about 4°). Per episode it records the failure bucket, where the gripper closes relative to the cube, and the **carry offset**: cube minus goal in the robot frame, averaged over the steps after 3 s where the cube is lifted and in hand. 3 seeds, 200 episodes each:
+
+![](media/cambias.png)
+
+| camera | no DR success | no DR carry offset y | camera DR success | camera DR carry offset y | all groups success |
+|---|---|---|---|---|---|
+| nominal | 94.5 ± 2.6 | -0.0 ± 0.1 cm | 95.7 ± 0.3 | -0.1 ± 0.1 cm | 93.2 ± 2.4 |
+| shift -10 cm | 27.8 ± 18.9 | **-5.1 ± 0.9 cm** | 89.3 ± 6.3 | -0.7 ± 0.3 cm | 55.2 ± 26.2 |
+| shift -5 cm | 89.3 ± 2.0 | **-2.8 ± 0.2 cm** | 93.0 ± 4.1 | -0.2 ± 0.2 cm | 88.5 ± 7.4 |
+| shift +5 cm | 88.3 ± 5.3 | **+2.9 ± 0.2 cm** | 94.7 ± 3.2 | +0.1 ± 0.2 cm | 91.0 ± 2.0 |
+| shift +10 cm | 23.0 ± 6.7 | **+5.2 ± 0.6 cm** | 86.7 ± 5.6 | +0.4 ± 0.7 cm | 75.0 ± 10.8 |
+| aim -6 cm | 75.0 ± 5.3 | **-3.5 ± 0.0 cm** | 90.8 ± 5.8 | -0.5 ± 0.2 cm | 88.2 ± 11.5 |
+| aim -3 cm | 88.8 ± 4.0 | -1.7 ± 0.2 cm | 94.5 ± 1.3 | -0.2 ± 0.1 cm | 93.5 ± 2.6 |
+| aim +3 cm | 88.0 ± 4.3 | +1.8 ± 0.2 cm | 94.8 ± 2.3 | +0.0 ± 0.0 cm | 91.5 ± 0.9 |
+| aim +6 cm | 73.8 ± 4.4 | **+3.6 ± 0.3 cm** | 92.5 ± 2.6 | +0.2 ± 0.2 cm | 90.3 ± 4.6 |
+
+(`results/cambias.csv`.) What it shows:
+
+- **Without camera DR the error is a signed offset, not noise.** The cube ends up beside the goal on the side the camera moved, about half the shift, the same for all three seeds (std ≤ 0.9 cm). Under ±10 cm the no-DR students lift the cube and miss the goal in ~60% of episodes; no lift stays at 10-13%.
+- **It happens in the carry, not the grasp.** Where the gripper closes moves by under 0.7 cm sideways for every bias. One reading, not tested: reaching the cube is relative (hand and cube are in the same shifted image), while the goal is an absolute position, so a student that reads the image as fixed to the robot places the cube with the camera's offset.
+- **Success rate hides it.** At ±5 cm success drops 5-6 points, while every carry is ~2.8 cm off to the same side, inside the 5 cm success radius. Only the signed error shows a calibration problem.
+- **Camera DR removes it**, within 0.7 cm even at ±10 cm, which is past the 8 cm per-axis training range. The all-group student has no carry offset either, but under ±10 cm it fails to lift (27% no lift) with the grasp ~2.4 cm short in depth.
+
+**Correcting it without retraining.** While the cube is in the hand, forward kinematics gives its position with no camera involved, so the carry residual can be measured on the robot itself. `scripts/eval_selfcal.py`: run 20 episodes with the nominal camera once (commissioning) and 20 with the deployed camera, take the difference of the mean hand-minus-goal residuals as the bias, and subtract it from the goal the student is given. Calibration episodes use a different seed from the 200 evaluation episodes. No-DR students, 3 seeds (`results/selfcal.csv`):
+
+| camera | success before | after 1 round | carry offset y before | after | carry distance before | after |
+|---|---|---|---|---|---|---|
+| shift -10 cm | 28.3 ± 17.9 | 76.3 ± 8.6 | -5.0 cm | +0.9 cm | 7.5 cm | 4.8 cm |
+| shift -5 cm | 89.0 ± 5.2 | 89.0 ± 4.4 | -2.9 cm | +0.3 cm | 4.0 cm | 2.3 cm |
+| shift +5 cm | 89.5 ± 3.5 | 89.7 ± 3.0 | +2.8 cm | -0.4 cm | 4.0 cm | 2.7 cm |
+| shift +10 cm | 20.3 ± 3.0 | 74.7 ± 2.8 | +5.6 cm | -2.8 cm | 8.0 cm | 7.0 cm |
+| aim -6 cm | 75.5 ± 4.0 | 79.2 ± 3.7 | -3.6 cm | -0.1 cm | 4.7 cm | 3.4 cm |
+| aim +6 cm | 75.0 ± 5.6 | 79.0 ± 4.6 | +3.6 cm | -0.8 cm | 5.0 cm | 3.9 cm |
+
+The nominal carry distance is 1.4 cm.
+
+- **One round of 20 episodes does most of it.** Under ±10 cm success goes from 20-28% to ~75%. Under ±5 cm success doesn't move, but the placement error nearly halves, which success can't show.
+- **More rounds don't help.** The student doesn't follow a goal shift 1:1 (in a first test a 6 cm goal shift moved the cube ~8 cm), so the script iterates with half-steps. Rounds 2 and 3 move the estimate within its noise and don't raise success; at -10 cm round 3 is worse (62 ± 26%).
+- **What it can't fix.** The remaining failures under ±10 cm are grasps, which the goal input doesn't touch. And per-episode spread grows after correction (carry y std 3.2 → 8.6 cm at +10 cm). A likely cause, not tested: training goals span y ±25 cm and z 25-50 cm, and a 5-6 cm correction pushes some goals outside that, where the student was never trained.
+
+A camera DR student needs none of this. For a student without it, a signed residual that is consistent across episodes is the sign of a calibration problem, and proprioception can measure it with no calibration target.
 
 ## Notes
 
