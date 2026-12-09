@@ -276,6 +276,19 @@
 <li><b>The same DR as a fine-tune never gets there.</b> From the converged nominal teacher, 300 DR iterations give 54&ndash;72% and 1500 give 46&ndash;59%, nearly all "missed goal": the starting point is the problem, not the training length. One possible reason, not tested: the fine-tune starts from the nominal policy&apos;s action noise (std 0.2&ndash;0.3), while the from-scratch run explores with std ~1&ndash;1.9 for its first few hundred iterations.</li>
 </ul>
 <p>On this evidence, identification pays when an existing policy has to be adapted cheaply: a short fine-tune on identified parameters works, a short or long fine-tune under DR does not. With the budget to retrain from scratch, DR over the box covers the real robot without measuring it.</p>
+<h3>Carrying it to the RGB student</h3>
+<p>The deployed policy is the student. Three student groups are distilled without visual DR, so the shoulder is the only variable, and evaluated on the source visuals; 3 seeds, 200 episodes each. The DR teacher is the from-scratch seed-0 teacher. Act. err. is the per-step action RMSE against the teacher on the teacher&apos;s own states.</p>
+<table>
+<tr><th>student</th><th>teacher</th><th>arm during distillation</th><th class="n">nominal</th><th class="n">real (hidden)</th><th class="n">stiffness 24</th><th class="n">act. err. nominal / real / 24</th></tr>
+<tr><td>A</td><td>nominal</td><td>nominal</td><td class="n">92.5 &plusmn; 3.0</td><td class="n">9.5 &plusmn; 0.5</td><td class="n">0</td><td class="n">0.036 / 0.148 / 0.210</td></tr>
+<tr><td>B</td><td>shoulder DR</td><td>shoulder DR</td><td class="n">83.7 &plusmn; 7.8</td><td class="n"><b>94.5 &plusmn; 5.2</b></td><td class="n">91.0 &plusmn; 5.3</td><td class="n">0.079 / 0.040 / 0.043</td></tr>
+<tr><td>C</td><td>shoulder DR</td><td>nominal</td><td class="n">70.0 &plusmn; 9.4</td><td class="n">91.0 &plusmn; 8.3</td><td class="n">81.3 &plusmn; 2.3</td><td class="n">0.077 / 0.088 / 0.153</td></tr>
+</table>
+<ul>
+<li><b>The teacher decides most of it.</b> Nominal-teacher students fall below their own teacher on the real shoulder (9.5% vs 25%); DR-teacher students reach 91&ndash;95%.</li>
+<li><b>DR in the distillation env matters more the further out the shoulder is.</b> On the real shoulder B and C overlap. At stiffness 24 B leads by 10 points, and its action error stays at 0.04 while C&apos;s rises to 0.15. As in Section 8, a student only matches its teacher on the states it was distilled on.</li>
+<li><b>Both DR-teacher students lose on the nominal arm</b>, B by 9 points and C by 22, although C was distilled on exactly that arm and the DR teacher itself scores 98.5% there. Their action error on the nominal arm is twice A&apos;s, so the DR teacher&apos;s nominal-arm behavior is harder to imitate from pixels. Why is not established.</li>
+</ul>
 <p>The real robot here belongs to the same model class the identifier searches. A physical arm would not (backlash, cable forces, temperature drift), and its fit would floor above the encoder noise. What carries over is the procedure: one excitation, candidates as parallel envs, a control matched for compute, and a DR baseline trained from scratch rather than only fine-tuned.</p>
 
 <h2>11. Limitations</h2>
@@ -289,7 +302,7 @@
 </ul>
 
 <h2>12. Reproducing</h2>
-<p><code>scripts/train_teacher.py</code> trains the teacher, <code>scripts/run_ablation.ps1 -Seeds 0,1,2</code> distills all 21 students, <code>scripts/eval.py</code> evaluates them, <code>scripts/plot_results.py</code> draws Figures 1&ndash;2 from <code>results/seed*.csv</code>, <code>scripts/diagnose.py</code> produces Section 6, and <code>scripts/rollout_gif.py</code> records the rollouts. Sections 7&ndash;10 use <code>distill.py --init</code> with the <code>lighting_v2</code>/<code>v3</code> groups, <code>eval_nonvisual.py</code>, <code>eval_cambias.py</code>/<code>eval_selfcal.py</code>/<code>plot_cambias.py</code>, and <code>shoulder_probe.py</code>/<code>shoulder_sysid.py</code>/<code>run_shoulder_ft.ps1</code>/<code>plot_sysid.py</code>.</p>
+<p><code>scripts/train_teacher.py</code> trains the teacher, <code>scripts/run_ablation.ps1 -Seeds 0,1,2</code> distills all 21 students, <code>scripts/eval.py</code> evaluates them, <code>scripts/plot_results.py</code> draws Figures 1&ndash;2 from <code>results/seed*.csv</code>, <code>scripts/diagnose.py</code> produces Section 6, and <code>scripts/rollout_gif.py</code> records the rollouts. Sections 7&ndash;10 use <code>distill.py --init</code> with the <code>lighting_v2</code>/<code>v3</code> groups, <code>eval_nonvisual.py</code>, <code>eval_cambias.py</code>/<code>eval_selfcal.py</code>/<code>plot_cambias.py</code>, and <code>shoulder_probe.py</code>/<code>shoulder_sysid.py</code>/<code>run_shoulder_ft.ps1</code>/<code>run_shoulder_students.ps1</code>/<code>plot_sysid.py</code>.</p>
 
 </body>
 </html>

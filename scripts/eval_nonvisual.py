@@ -22,7 +22,7 @@ from isaaclab.app import add_launcher_args, launch_simulation
 parser = argparse.ArgumentParser()
 parser.add_argument("--teacher", default="runs/teacher/2026-11-12_22-59-58/model_1499.pt")
 parser.add_argument("--students", nargs="*", default=[], help="name=path/to/student.pt")
-parser.add_argument("--dynamics", default="nominal", help="nominal | mass=4 | friction=0.3 | stiffness=0.5 | damping=3")
+parser.add_argument("--dynamics", default="nominal", help="nominal | mass=4 | friction=0.3 | stiffness=0.5 | damping=3 | shoulder=stiffness=36,viscous=4")
 parser.add_argument("--act_delay", default="0", help="comma list of delays in policy steps")
 parser.add_argument("--img_delay", default="0")
 parser.add_argument("--episodes", type=int, default=200)
@@ -35,6 +35,7 @@ import gymnasium as gym
 import torch
 
 import envs  # noqa: F401
+from envs import shoulder
 from envs.franka_lift_vision import goal_reached, lifted_in_hand
 from envs.visual_dr import FrankaLiftDREnvCfg, postfx_rgb
 from isaaclab.envs import mdp as base_mdp
@@ -59,7 +60,7 @@ elif kind in ("stiffness", "damping"):
     cfg.events.dyn = EventTermCfg(func=base_mdp.randomize_actuator_gains, mode="startup", params={
         "asset_cfg": SceneEntityCfg("robot", joint_names=["panda_joint.*"]),
         f"{kind}_distribution_params": (float(val),) * 2, "operation": "scale"})
-elif kind != "nominal":
+elif kind not in ("nominal", "shoulder"):
     raise ValueError(args.dynamics)
 
 with launch_simulation(cfg, args):
@@ -67,6 +68,9 @@ with launch_simulation(cfg, args):
     base = env.unwrapped
     dev = base.device
     obj = base.scene["object"]
+    if kind == "shoulder":
+        robot = base.scene["robot"]
+        shoulder.write(robot, shoulder.parse(val, shoulder.read(robot)[0].clone()).expand(base.num_envs, -1))
     print("cube mass", obj.data.body_mass.torch[0].tolist())
 
     agent_cfg = LiftCubePPORunnerCfg()

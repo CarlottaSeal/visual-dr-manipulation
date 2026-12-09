@@ -24,6 +24,7 @@ parser.add_argument("--seed", type=int, default=0)
 parser.add_argument("--groups", default="", help="comma list of DR groups to train under; empty = no DR")
 parser.add_argument("--run", default="baseline")
 parser.add_argument("--init", default="", help="student checkpoint to fine-tune from")
+parser.add_argument("--shoulder_dr", action="store_true", help="per-env shoulder plant drawn once from the sysid box")
 add_launcher_args(parser)
 args = parser.parse_args()
 
@@ -33,6 +34,7 @@ import torch
 import torch.nn.functional as F
 
 import envs  # noqa: F401
+from envs import shoulder
 from envs.franka_lift_vision import goal_reached
 from envs.visual_dr import TRAIN, FrankaLiftDREnvCfg, postfx_rgb, ranges
 from isaaclab_rl.rsl_rl import RslRlVecEnvWrapper, create_rsl_rl_runner
@@ -50,6 +52,10 @@ with launch_simulation(cfg, args):
     env = RslRlVecEnvWrapper(gym.make("VisualDR-Lift-Franka-DR-v0", cfg=cfg))
     base = env.unwrapped
     dev = base.device
+    if args.shoulder_dr:
+        robot = base.scene["robot"]
+        gen = torch.Generator(device=dev).manual_seed(args.seed)
+        shoulder.write(robot, shoulder.sample_box(base.num_envs, shoulder.read(robot)[0].clone(), gen))
 
     agent_cfg = LiftCubePPORunnerCfg()
     agent_cfg.obs_groups = {"actor": ["policy"], "critic": ["policy"]}
