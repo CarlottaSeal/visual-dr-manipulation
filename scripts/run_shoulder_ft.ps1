@@ -11,3 +11,6 @@ $ident = (Get-Content results\sysid_ident.txt).Trim()
 & $py scripts\train_teacher.py --iters 1200 --resume (Get-ChildItem runs\ft_dr\*\model_1798.pt | Select-Object -Last 1).FullName --name ft_dr_long --shoulder_dr
 & $py scripts\train_teacher.py --name dr_scratch --shoulder_dr --seed 42
 & $py scripts\train_teacher.py --name dr_scratch --shoulder_dr --seed 1
+# the DR fine-tune with the action noise reset to 1 (seed 0 runs 1500 iterations; 300 is model_1800)
+& $py scripts\train_teacher.py --iters 1500 --resume $ck --name ft_dr_std1 --shoulder_dr --reset_std 1.0
+& $py scripts\train_teacher.py --iters 300 --seed 1 --resume $ck --name ft_dr_std1_s1 --shoulder_dr --reset_std 1.0

@@ -17,6 +17,7 @@ parser.add_argument("--resume", default=None, help="checkpoint to fine-tune from
 parser.add_argument("--shoulder", default=None, help="fixed shoulder plant, e.g. stiffness=36,viscous=4")
 parser.add_argument("--shoulder_dr", action="store_true", help="per-env shoulder plant drawn once from the sysid box")
 parser.add_argument("--name", default="teacher")
+parser.add_argument("--reset_std", type=float, default=None, help="after --resume, set the action noise std to this")
 add_launcher_args(parser)
 args = parser.parse_args()
 
@@ -52,5 +53,8 @@ with launch_simulation(cfg, args):
     runner = create_rsl_rl_runner(env, agent_cfg, log_dir=log_dir)
     if args.resume:
         runner.load(args.resume)
+    if args.reset_std is not None:
+        with torch.no_grad():
+            runner.alg.actor.distribution.std_param.fill_(args.reset_std)
     runner.learn(num_learning_iterations=args.iters, init_at_random_ep_len=True)
     env.close()

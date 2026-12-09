@@ -305,7 +305,7 @@ PD damping is left out of the search on purpose. With a zero velocity target, da
 **Does it pay off?** Teachers evaluated on the real robot and on three other shoulders, 512 episodes per cell (`results/shoulder_eval.csv`).
 - The fine-tuned ones start from the same 1500-iteration nominal checkpoint and add PPO iterations at 4096 envs.
 - The shoulder DR teachers draw each env's shoulder once from the sysid box.
-- One seed each, except DR from scratch (2 seeds).
+- One seed each, except the noise-reset DR fine-tune and DR from scratch (2 seeds each).
 
 | teacher | nominal | real (hidden) | stiffness 24 | stiffness 60, armature 1 | stiffness 120, viscous 8 |
 |---|---|---|---|---|---|
@@ -314,14 +314,15 @@ PD damping is left out of the search on purpose. With a zero velocity target, da
 | +300 it, identified | 94.3 | **100** | 92.4 | 98.2 | 98.4 |
 | +300 it, shoulder DR | 53.9 | 67.6 | 71.9 | 58.8 | 61.5 |
 | +1500 it, shoulder DR | 52.0 | 50.4 | 55.1 | 59.0 | 46.3 |
+| +300 it, shoulder DR, noise reset to 1, seed 0 / 1 | 99.6 / 98.6 | **100 / 100** | 100 / 99.8 | 99.2 / 99.2 | 100 / 100 |
 | shoulder DR from scratch, 1500 it, seed 0 / 1 | 99.2 / 97.7 | **100 / 99.6** | 99.8 / 98.8 | 99.6 / 98.2 | 100 / 99.0 |
 
 - **The identified teacher solves the real robot** (25.6 → 100%). It costs 6 points on the nominal arm, and transfers to an even softer shoulder (stiffness 24: 92%). Likely it learned to command past the target to cancel the sag, which also helps a softer arm; the actions weren't inspected.
 - **Extra training alone explains part of the gap.** The equal-compute control, more iterations on the nominal arm, also goes from 25.6 to 71.5% on the real robot without ever seeing it. Without that control, the identified teacher's gain would look three times larger than what identification itself adds.
 - **Shoulder DR trained from scratch needs no identification.** Both seeds reach 98-100% on every shoulder, the real one included, with no history in the input. It matches the identified teacher on the real robot and beats it elsewhere.
-- **The same DR as a fine-tune never gets there.** From the converged nominal teacher, 300 DR iterations give 54-72% and 1500 give 46-59%, nearly all "missed goal". So the training length is not the problem; the starting point is. One possible reason, not tested: the fine-tune starts from the nominal policy's action noise (std 0.2-0.3), while the from-scratch run explores with std ~1-1.9 during its first few hundred iterations.
+- **The same DR as a plain fine-tune gets stuck, because it stops exploring.** From the converged nominal teacher, 300 DR iterations give 54-72% and 1500 give 46-59%, nearly all "missed goal", so training length is not the problem. The fine-tune inherits the nominal policy's action noise (std 0.2-0.3), while the from-scratch run explores at std ~1-1.9 for its first few hundred iterations. Resetting the noise to 1 before the fine-tune (`train_teacher.py --reset_std 1`) fixes it: 300 iterations reach 98.6-100% on every shoulder, for both seeds, and 1500 iterations change nothing.
 
-When to identify, on this evidence: when an existing policy has to be adapted cheaply, a short fine-tune on identified parameters works and a short fine-tune under DR does not. With the budget to retrain from scratch, DR over the box covers the real robot without measuring it.
+On this evidence, identification isn't what gets a working teacher here. A 300-iteration DR fine-tune with the noise reset covers the real robot as well as the identified fine-tune, with no measurement, and does better on the nominal arm (99 vs 94%). That holds because the DR box was chosen to contain the real robot. What identification adds is the check on that choice: it says where the real robot sits, so the box can be confirmed or recentered.
 
 **Carrying it to the RGB student.** The deployed policy is the student, not the teacher. Three student groups, 3 seeds each, no visual DR (the shoulder is the only variable), evaluated on the source visuals (`scripts/eval_nonvisual.py --dynamics shoulder=...`, `results/shoulder_students.csv`). The DR teacher is the from-scratch seed-0 teacher; shoulder DR in the distillation env draws from the same box (`distill.py --shoulder_dr`).
 
@@ -343,7 +344,7 @@ Per-step action error against the teacher on the teacher's own states:
 - **DR in the distillation env matters more the further out the shoulder is.** On the real shoulder B and C overlap (94.5 vs 91). At stiffness 24 B leads by 10 points, and its per-step error stays at 0.04 where C's rises to 0.15. This is the ② result again: a student only matches its teacher on the states it was distilled on.
 - **Both DR-teacher students lose on the nominal arm.** B drops 9 points vs A and C drops 22, although C was distilled on exactly that arm. Their per-step error there is twice A's (0.08 vs 0.04), while the DR teacher itself scores 98.5% on the nominal arm. So the DR teacher's nominal-arm actions are harder to imitate from pixels than the nominal teacher's. Why is not established.
 
-The real robot here belongs to the same model class the identifier searches. A real arm won't: unmodeled backlash, cable forces and temperature drift would leave a fit floor above the encoder noise. What carries over is the method: one excitation, parallel candidates in sim, a control that matches compute, and a DR baseline trained the same way as the deployed policy.
+The real robot here belongs to the same model class the identifier searches. A real arm won't: unmodeled backlash, cable forces and temperature drift would leave a fit floor above the encoder noise. What carries over is the method: one excitation, parallel candidates in sim, a control that matches compute, and a DR baseline that is given the exploration to use its range.
 
 ## Notes
 

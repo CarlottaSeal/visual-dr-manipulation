@@ -250,7 +250,7 @@
 <p><b>Identification.</b> The real robot plays one fixed 4 s open-loop target trajectory (shoulder steps, then a chirp, elbow sine) and its shoulder encoder is recorded with 2 mrad noise. CEM searches stiffness, viscous friction, armature and Coulomb friction over a box (stiffness 20&ndash;160, armature 0.02&ndash;2 on log scales). Each of 2048 parallel envs is one candidate replaying the same trajectory, so one CEM iteration costs one 4 s rollout; 12 iterations, 3 restarts.</p>
 <figure>
 <img src="../media/sysid.png">
-<figcaption>Figure 6. Left: shoulder angle of the real robot under the excitation, with the nominal and identified models replaying the same targets. Right: teacher success on the real robot and on other shoulders, 512 episodes per bar; DR from scratch is the mean of 2 seeds.</figcaption>
+<figcaption>Figure 6. Left: shoulder angle of the real robot under the excitation, with the nominal and identified models replaying the same targets. Right: teacher success on the real robot and on other shoulders, 512 episodes per bar; two-seed entries are means.</figcaption>
 </figure>
 <table>
 <tr><th></th><th class="n">stiffness</th><th class="n">viscous</th><th class="n">armature</th><th class="n">friction</th><th class="n">fit RMS</th></tr>
@@ -259,7 +259,7 @@
 <tr><td>nominal model</td><td class="n">80</td><td class="n">0</td><td class="n">0.1</td><td class="n">0</td><td class="n">432 mrad</td></tr>
 </table>
 <p>All three restarts agree within 0.01 on stiffness and armature; Coulomb friction is the weakest and still drifting when CEM stopped. The fit sits at the noise floor. PD damping is left out of the search on purpose: with a zero velocity target, damping and viscous friction apply the same torque, so only their sum is observable. Raising the real damping from 4 to 7 confirms it: the identifier returns viscous 6.98 (4 + 3) at the same fit error.</p>
-<p><b>Does it pay off?</b> Fine-tuned teachers start from the same 1500-iteration nominal checkpoint: on the nominal arm (an equal-compute control), at the identified parameters, and with each env&apos;s shoulder drawn once from the sysid box (shoulder DR). Two more DR teachers are trained from scratch for 1500 iterations with different seeds. One seed per fine-tune, 512 episodes per cell:</p>
+<p><b>Does it pay off?</b> Fine-tuned teachers start from the same 1500-iteration nominal checkpoint: on the nominal arm (an equal-compute control), at the identified parameters, and with each env&apos;s shoulder drawn once from the sysid box (shoulder DR). Two more DR teachers are trained from scratch for 1500 iterations with different seeds. One seed per teacher except where two are listed, 512 episodes per cell:</p>
 <table>
 <tr><th>teacher</th><th class="n">nominal</th><th class="n">real (hidden)</th><th class="n">stiffness 24</th><th class="n">stiff. 60, arm. 1</th><th class="n">stiff. 120, visc. 8</th></tr>
 <tr><td>original</td><td class="n">100</td><td class="n">25.6</td><td class="n">0</td><td class="n">97.9</td><td class="n">97.5</td></tr>
@@ -267,15 +267,16 @@
 <tr><td>+300 it, identified</td><td class="n">94.3</td><td class="n"><b>100</b></td><td class="n">92.4</td><td class="n">98.2</td><td class="n">98.4</td></tr>
 <tr><td>+300 it, shoulder DR</td><td class="n">53.9</td><td class="n">67.6</td><td class="n">71.9</td><td class="n">58.8</td><td class="n">61.5</td></tr>
 <tr><td>+1500 it, shoulder DR</td><td class="n">52.0</td><td class="n">50.4</td><td class="n">55.1</td><td class="n">59.0</td><td class="n">46.3</td></tr>
+<tr><td>+300 it, shoulder DR, noise reset, seed 0 / 1</td><td class="n">99.6 / 98.6</td><td class="n"><b>100 / 100</b></td><td class="n">100 / 99.8</td><td class="n">99.2 / 99.2</td><td class="n">100 / 100</td></tr>
 <tr><td>shoulder DR from scratch, seed 0 / 1</td><td class="n">99.2 / 97.7</td><td class="n"><b>100 / 99.6</b></td><td class="n">99.8 / 98.8</td><td class="n">99.6 / 98.2</td><td class="n">100 / 99.0</td></tr>
 </table>
 <ul>
 <li><b>The identified teacher solves the real robot</b> (25.6 &rarr; 100%) at a cost of 6 points on the nominal arm, and also handles an even softer shoulder (92% at stiffness 24).</li>
 <li><b>Extra training alone explains part of the gap.</b> The equal-compute control goes from 25.6 to 71.5% on the real robot without ever seeing it; without it, the gain from identification would look three times larger than it is.</li>
 <li><b>Shoulder DR from scratch needs no identification.</b> Both seeds reach 98&ndash;100% on every shoulder, the real one included, with a memoryless policy. It matches the identified teacher on the real robot and beats it elsewhere.</li>
-<li><b>The same DR as a fine-tune never gets there.</b> From the converged nominal teacher, 300 DR iterations give 54&ndash;72% and 1500 give 46&ndash;59%, nearly all "missed goal": the starting point is the problem, not the training length. One possible reason, not tested: the fine-tune starts from the nominal policy&apos;s action noise (std 0.2&ndash;0.3), while the from-scratch run explores with std ~1&ndash;1.9 for its first few hundred iterations.</li>
+<li><b>The same DR as a plain fine-tune gets stuck, because it stops exploring.</b> From the converged nominal teacher, 300 DR iterations give 54&ndash;72% and 1500 give 46&ndash;59%, nearly all "missed goal". The fine-tune inherits the nominal policy&apos;s action noise (std 0.2&ndash;0.3), while the from-scratch run explores at std ~1&ndash;1.9 early on. Resetting the noise to 1 before the fine-tune fixes it: 300 iterations reach 98.6&ndash;100% on every shoulder for both seeds.</li>
 </ul>
-<p>On this evidence, identification pays when an existing policy has to be adapted cheaply: a short fine-tune on identified parameters works, a short or long fine-tune under DR does not. With the budget to retrain from scratch, DR over the box covers the real robot without measuring it.</p>
+<p>On this evidence identification is not what gets a working teacher here: a 300-iteration DR fine-tune with the noise reset covers the real robot as well as the identified fine-tune, without measuring it, and does better on the nominal arm (99 vs 94%). That holds because the DR box was chosen to contain the real robot. What identification adds is the check on that choice: it says where the real robot sits, so the box can be confirmed or recentered.</p>
 <h3>Carrying it to the RGB student</h3>
 <p>The deployed policy is the student. Three student groups are distilled without visual DR, so the shoulder is the only variable, and evaluated on the source visuals; 3 seeds, 200 episodes each. The DR teacher is the from-scratch seed-0 teacher. Act. err. is the per-step action RMSE against the teacher on the teacher&apos;s own states.</p>
 <table>
@@ -289,7 +290,7 @@
 <li><b>DR in the distillation env matters more the further out the shoulder is.</b> On the real shoulder B and C overlap. At stiffness 24 B leads by 10 points, and its action error stays at 0.04 while C&apos;s rises to 0.15. As in Section 8, a student only matches its teacher on the states it was distilled on.</li>
 <li><b>Both DR-teacher students lose on the nominal arm</b>, B by 9 points and C by 22, although C was distilled on exactly that arm and the DR teacher itself scores 98.5% there. Their action error on the nominal arm is twice A&apos;s, so the DR teacher&apos;s nominal-arm behavior is harder to imitate from pixels. Why is not established.</li>
 </ul>
-<p>The real robot here belongs to the same model class the identifier searches. A physical arm would not (backlash, cable forces, temperature drift), and its fit would floor above the encoder noise. What carries over is the procedure: one excitation, candidates as parallel envs, a control matched for compute, and a DR baseline trained from scratch rather than only fine-tuned.</p>
+<p>The real robot here belongs to the same model class the identifier searches. A physical arm would not (backlash, cable forces, temperature drift), and its fit would floor above the encoder noise. What carries over is the procedure: one excitation, candidates as parallel envs, a control matched for compute, and a DR baseline that is given the exploration to use its range.</p>
 
 <h2>11. Limitations</h2>
 <ul>
