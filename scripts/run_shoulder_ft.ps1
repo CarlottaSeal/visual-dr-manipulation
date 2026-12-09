@@ -1,4 +1,4 @@
-# Fine-tune the state teacher on three shoulder plants, 300 iterations each from the same checkpoint.
+# Shoulder study teachers: three 300-iteration fine-tunes from the same checkpoint, then the DR follow-ups.
 $ErrorActionPreference = "Continue"
 $env:OMNI_KIT_ACCEPT_EULA = "YES"
 $py = ".\.venv312\Scripts\python.exe"
@@ -7,3 +7,7 @@ $ident = (Get-Content results\sysid_ident.txt).Trim()
 & $py scripts\train_teacher.py --iters 300 --resume $ck --name ft_nominal
 & $py scripts\train_teacher.py --iters 300 --resume $ck --name ft_ident --shoulder $ident
 & $py scripts\train_teacher.py --iters 300 --resume $ck --name ft_dr --shoulder_dr
+# the DR fine-tune continued to 1500 iterations, and shoulder DR from scratch (2 seeds)
+& $py scripts\train_teacher.py --iters 1200 --resume (Get-ChildItem runs\ft_dr\*\model_1798.pt | Select-Object -Last 1).FullName --name ft_dr_long --shoulder_dr
+& $py scripts\train_teacher.py --name dr_scratch --shoulder_dr --seed 42
+& $py scripts\train_teacher.py --name dr_scratch --shoulder_dr --seed 1

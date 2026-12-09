@@ -301,20 +301,28 @@ All three restarts land within 0.01 of each other on stiffness and armature. Fri
 
 PD damping is left out of the search on purpose. With a zero velocity target, damping and viscous friction apply the same torque, so only their sum is observable. A check with the real damping raised from 4 to 7 confirms it: the identifier returns viscous 6.98 (4 + 3) at the same fit error (`results/sysid_alias.csv`). For control it doesn't matter which knob holds the value.
 
-**Does it pay off?** Four teachers, each from the same 1500-iteration checkpoint, evaluated on the real robot and on three other shoulders. The last three got 300 more PPO iterations at 4096 envs. The shoulder DR teacher draws each env's shoulder once from the sysid box. 512 episodes per cell, one seed (`results/shoulder_eval.csv`):
+**Does it pay off?** Teachers evaluated on the real robot and on three other shoulders, 512 episodes per cell (`results/shoulder_eval.csv`).
+- The fine-tuned ones start from the same 1500-iteration nominal checkpoint and add PPO iterations at 4096 envs.
+- The shoulder DR teachers draw each env's shoulder once from the sysid box.
+- One seed each, except DR from scratch (2 seeds).
 
 | teacher | nominal | real (hidden) | stiffness 24 | stiffness 60, armature 1 | stiffness 120, viscous 8 |
 |---|---|---|---|---|---|
 | original | 100 | 25.6 | 0 | 97.9 | 97.5 |
 | +300 it, nominal | 99.8 | 71.5 | 0 | 95.7 | 97.3 |
-| +300 it, shoulder DR | 53.9 | 67.6 | 71.9 | 58.8 | 61.5 |
 | +300 it, identified | 94.3 | **100** | 92.4 | 98.2 | 98.4 |
+| +300 it, shoulder DR | 53.9 | 67.6 | 71.9 | 58.8 | 61.5 |
+| +1500 it, shoulder DR | 52.0 | 50.4 | 55.1 | 59.0 | 46.3 |
+| shoulder DR from scratch, 1500 it, seed 0 / 1 | 99.2 / 97.7 | **100 / 99.6** | 99.8 / 98.8 | 99.6 / 98.2 | 100 / 99.0 |
 
 - **The identified teacher solves the real robot** (25.6 → 100%). It costs 6 points on the nominal arm, and transfers to an even softer shoulder (stiffness 24: 92%). Likely it learned to command past the target to cancel the sag, which also helps a softer arm; the actions weren't inspected.
 - **Extra training alone explains part of the gap.** The equal-compute control, more iterations on the nominal arm, also goes from 25.6 to 71.5% on the real robot without ever seeing it. Without that control, the identified teacher's gain would look three times larger than what identification itself adds.
-- **Broad shoulder DR is the worst of the three here.** It is mediocre everywhere (54-72%), including on the nominal arm. The teacher is a memoryless MLP on one state. Across a stiffness range of 8x, the same observation calls for different targets, so it learns a compromise. History in the input, or a much longer run, might change that; neither is tested here.
+- **Shoulder DR trained from scratch needs no identification.** Both seeds reach 98-100% on every shoulder, the real one included, with no history in the input. It matches the identified teacher on the real robot and beats it elsewhere.
+- **The same DR as a fine-tune never gets there.** From the converged nominal teacher, 300 DR iterations give 54-72% and 1500 give 46-59%, nearly all "missed goal". So the training length is not the problem; the starting point is. One possible reason, not tested: the fine-tune starts from the nominal policy's action noise (std 0.2-0.3), while the from-scratch run explores with std ~1-1.9 during its first few hundred iterations.
 
-The real robot here belongs to the same model class the identifier searches. A real arm won't: unmodeled backlash, cable forces and temperature drift would leave a fit floor above the encoder noise. What carries over is the method: one excitation, parallel candidates in sim, and a control that matches compute.
+When to identify, on this evidence: when an existing policy has to be adapted cheaply, a short fine-tune on identified parameters works and a short fine-tune under DR does not. With the budget to retrain from scratch, DR over the box covers the real robot without measuring it.
+
+The real robot here belongs to the same model class the identifier searches. A real arm won't: unmodeled backlash, cable forces and temperature drift would leave a fit floor above the encoder noise. What carries over is the method: one excitation, parallel candidates in sim, a control that matches compute, and a DR baseline trained the same way as the deployed policy.
 
 ## Notes
 

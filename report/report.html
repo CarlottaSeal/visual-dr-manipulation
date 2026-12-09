@@ -250,7 +250,7 @@
 <p><b>Identification.</b> The real robot plays one fixed 4 s open-loop target trajectory (shoulder steps, then a chirp, elbow sine) and its shoulder encoder is recorded with 2 mrad noise. CEM searches stiffness, viscous friction, armature and Coulomb friction over a box (stiffness 20&ndash;160, armature 0.02&ndash;2 on log scales). Each of 2048 parallel envs is one candidate replaying the same trajectory, so one CEM iteration costs one 4 s rollout; 12 iterations, 3 restarts.</p>
 <figure>
 <img src="../media/sysid.png">
-<figcaption>Figure 6. Left: shoulder angle of the real robot under the excitation, with the nominal and identified models replaying the same targets. Right: teacher success on the real robot and on other shoulders, one seed, 512 episodes per bar.</figcaption>
+<figcaption>Figure 6. Left: shoulder angle of the real robot under the excitation, with the nominal and identified models replaying the same targets. Right: teacher success on the real robot and on other shoulders, 512 episodes per bar; DR from scratch is the mean of 2 seeds.</figcaption>
 </figure>
 <table>
 <tr><th></th><th class="n">stiffness</th><th class="n">viscous</th><th class="n">armature</th><th class="n">friction</th><th class="n">fit RMS</th></tr>
@@ -259,26 +259,30 @@
 <tr><td>nominal model</td><td class="n">80</td><td class="n">0</td><td class="n">0.1</td><td class="n">0</td><td class="n">432 mrad</td></tr>
 </table>
 <p>All three restarts agree within 0.01 on stiffness and armature; Coulomb friction is the weakest and still drifting when CEM stopped. The fit sits at the noise floor. PD damping is left out of the search on purpose: with a zero velocity target, damping and viscous friction apply the same torque, so only their sum is observable. Raising the real damping from 4 to 7 confirms it: the identifier returns viscous 6.98 (4 + 3) at the same fit error.</p>
-<p><b>Does it pay off?</b> Three teachers get 300 more PPO iterations from the same 1500-iteration checkpoint: on the nominal arm (an equal-compute control), with each env's shoulder drawn once from the sysid box (shoulder DR), and at the identified parameters.</p>
+<p><b>Does it pay off?</b> Fine-tuned teachers start from the same 1500-iteration nominal checkpoint: on the nominal arm (an equal-compute control), at the identified parameters, and with each env&apos;s shoulder drawn once from the sysid box (shoulder DR). Two more DR teachers are trained from scratch for 1500 iterations with different seeds. One seed per fine-tune, 512 episodes per cell:</p>
 <table>
 <tr><th>teacher</th><th class="n">nominal</th><th class="n">real (hidden)</th><th class="n">stiffness 24</th><th class="n">stiff. 60, arm. 1</th><th class="n">stiff. 120, visc. 8</th></tr>
 <tr><td>original</td><td class="n">100</td><td class="n">25.6</td><td class="n">0</td><td class="n">97.9</td><td class="n">97.5</td></tr>
 <tr><td>+300 it, nominal</td><td class="n">99.8</td><td class="n">71.5</td><td class="n">0</td><td class="n">95.7</td><td class="n">97.3</td></tr>
-<tr><td>+300 it, shoulder DR</td><td class="n">53.9</td><td class="n">67.6</td><td class="n">71.9</td><td class="n">58.8</td><td class="n">61.5</td></tr>
 <tr><td>+300 it, identified</td><td class="n">94.3</td><td class="n"><b>100</b></td><td class="n">92.4</td><td class="n">98.2</td><td class="n">98.4</td></tr>
+<tr><td>+300 it, shoulder DR</td><td class="n">53.9</td><td class="n">67.6</td><td class="n">71.9</td><td class="n">58.8</td><td class="n">61.5</td></tr>
+<tr><td>+1500 it, shoulder DR</td><td class="n">52.0</td><td class="n">50.4</td><td class="n">55.1</td><td class="n">59.0</td><td class="n">46.3</td></tr>
+<tr><td>shoulder DR from scratch, seed 0 / 1</td><td class="n">99.2 / 97.7</td><td class="n"><b>100 / 99.6</b></td><td class="n">99.8 / 98.8</td><td class="n">99.6 / 98.2</td><td class="n">100 / 99.0</td></tr>
 </table>
 <ul>
 <li><b>The identified teacher solves the real robot</b> (25.6 &rarr; 100%) at a cost of 6 points on the nominal arm, and also handles an even softer shoulder (92% at stiffness 24).</li>
 <li><b>Extra training alone explains part of the gap.</b> The equal-compute control goes from 25.6 to 71.5% on the real robot without ever seeing it; without it, the gain from identification would look three times larger than it is.</li>
-<li><b>Broad shoulder DR is the worst of the three here</b>, mediocre everywhere including the nominal arm. The teacher is a memoryless MLP on one state; across an 8&times; stiffness range the same observation calls for different targets, so it learns a compromise. History in the input or a longer run might change this; neither is tested.</li>
+<li><b>Shoulder DR from scratch needs no identification.</b> Both seeds reach 98&ndash;100% on every shoulder, the real one included, with a memoryless policy. It matches the identified teacher on the real robot and beats it elsewhere.</li>
+<li><b>The same DR as a fine-tune never gets there.</b> From the converged nominal teacher, 300 DR iterations give 54&ndash;72% and 1500 give 46&ndash;59%, nearly all "missed goal": the starting point is the problem, not the training length. One possible reason, not tested: the fine-tune starts from the nominal policy&apos;s action noise (std 0.2&ndash;0.3), while the from-scratch run explores with std ~1&ndash;1.9 for its first few hundred iterations.</li>
 </ul>
-<p>The real robot here belongs to the same model class the identifier searches. A physical arm would not (backlash, cable forces, temperature drift), and its fit would floor above the encoder noise. What carries over is the procedure: one excitation, candidates as parallel envs, and a control matched for compute.</p>
+<p>On this evidence, identification pays when an existing policy has to be adapted cheaply: a short fine-tune on identified parameters works, a short or long fine-tune under DR does not. With the budget to retrain from scratch, DR over the box covers the real robot without measuring it.</p>
+<p>The real robot here belongs to the same model class the identifier searches. A physical arm would not (backlash, cable forces, temperature drift), and its fit would floor above the encoder noise. What carries over is the procedure: one excitation, candidates as parallel envs, a control matched for compute, and a DR baseline trained from scratch rather than only fine-tuned.</p>
 
 <h2>11. Limitations</h2>
 <ul>
 <li>Sim-to-sim only. The held-out domains are rendered by the same engine as the training domains; real-camera effects such as motion blur, exposure lag and lens distortion are not modeled.</li>
 <li>Three seeds give a rough variance estimate, not a tight one; several conclusions above rest on differences of 10&ndash;15 points with standard deviations of similar size.</li>
-<li>The diagnosis covers seed 0 only. The shoulder study (Section 10) uses one seed per teacher, and its "real robot" shares the simulator&apos;s model class.</li>
+<li>The diagnosis covers seed 0 only. The shoulder study (Section 10) uses one seed per fine-tuned teacher, and its "real robot" shares the simulator&apos;s model class.</li>
 <li>One task, one camera, one network. The camera result in particular may depend on the spatial-softmax encoder.</li>
 <li>Under the largest held-out camera offsets the top of the arm can leave the frame (the cube on the table stays in view), so part of the camera drop may come from losing arm context.</li>
 <li>The teacher was trained on a modified reward (Section 1), so absolute numbers are not comparable with the stock task.</li>
